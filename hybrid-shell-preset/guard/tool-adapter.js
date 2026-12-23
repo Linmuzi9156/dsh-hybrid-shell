@@ -1,0 +1,147 @@
+import { createHash } from 'node:crypto'
+import { bashCaller } from './bash-executor.js'
+import { hostCapabilities, toolPlugin } from './host-compat.js'
+import { displayPaths, translateArguments } from './paths.js'
+
+const components = new Set(['tool-fs', 'tool-fs-search', 'tool-bash', 'tool-pwsh'])
+
+// Only shorten known, reviewed DSH descriptions on this preset's copy.
+// A changed warning, translation or dynamic description must pass through.
+const shellHelp = new Map([
+  ['bash', {
+    digest: '84bd1b0a8a6ef4f6ab9528d551550b679c313078ae2766d0e216ba4302666e8b',
+    text: 'Fresh bash -c. Full access only. Pass description before command and use workdir. ' +
+      'Check resolved absolute targets before any move/delete. Guard unset path variables with ${VAR:?}. ' +
+      'Never bypass sandbox denials. Long output shows the tail and saved path if available.',
+  }],
+  ['pwsh', {
+    digest: '4969453347975a7c1672b9c1367e2c8af5a4513c551279fd402a795ab9a96bda',
+    text: 'Fresh pwsh -Command. Pass description before command and use workdir, Windows paths and $env:NAME. ' +
+      'Never assign automatic variables ($HOME is case-insensitive). Check resolved absolute targets before any move/delete. ' +
+      'Respect sandbox denials. In read-only ConstrainedLanguage use cmdlets and core types. ' +
+      'Both restricted modes block named pipes (child stdio capture may hit EPERM). PowerShell pipelines work. ' +
+      'Never bypass a denial. Request approval only for the exact operation. Long output shows the tail and saved path if available.',
+  }],
+])
+
+function reviewedHelp({ name, description }) {
+  const help = shellHelp.get(name)
+  if (help && typeof description === 'string' &&
+      createHash('sha256').update(description).digest('hex') === help.digest) return help.text
+}
+
+// Keep the entire 1.8 system prefix and tool catalog. Send a short
+// follow-up only for one native hit, after the first request. Never
+// synthesize a hit or suppress the original result, even on repeats.
+function guideLookup(name, exec, result, content) {
+  if ((name !== 'grep' && name !== 'glob') || result.isError || exec?.parent !== undefined ||
+      exec?.host !== undefined || exec?.environment !== undefined ||
+      !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') return content
+  const { value } = result
+  const text = content[0].text
+  let hint
+  if (name === 'glob') {
+    if (!Array.isArray(value?.paths) || value.paths.length !== 1 ||
+        !text || text !== value.paths[0] || /[\r\n]/.test(text)) return content
+    hint = 'Use the path directly if it matches.'
+  } else {
+    if (!Array.isArray(value?.matches) || value.matches.length !== 1 || value.incomplete !== undefined) return content
+    const row = value.matches[0]
+    if (!row || !Number.isSafeInteger(row.lineNumber) || typeof row.path !== 'string' ||
+        typeof row.line !== 'string' || /[\r\n]/.test(row.path + row.line) ||
+        /【已隐藏】|\.\.\. \(line truncated to \d+ chars\)$/.test(row.line) ||
+        text !== `Found 1 match\n\n${row.path}\nLine ${row.lineNumber}: ${row.line}`) return content
+    hint = 'Cite if sufficient. Read before editing.'
+  }
+  return [...content, { type: 'text', text: hint }]
+}
+
+// Navigation checks and native edit authorization use separate observations.
+// Provide a next step without retrying a mutation or touching error metadata.
+function guideEdit(exec, result, content) {
+  if (!result.isError || exec?.host !== undefined ||
+      exec?.environment !== undefined || exec?.parent || !Array.isArray(content)) return content
+  const code = result.error?.info?.code
+  if (!['FS_NOT_OBSERVED', 'FS_STALE_VERSION'].includes(code)) return content
+  const action = code === 'FS_STALE_VERSION' ? '文件内容或状态已变化，请保留对方的修改。' : '导航或搜索结果不能代替编辑前读取。'
+  return [...content, { type: 'text', text: action + '先用 DSH 内置 read 重读目标行，核对后再编辑，不要原样重试。' }]
+}
+
+// A Windows workspace grant can fail before PowerShell starts. Only
+// annotate the known local sandbox failure, never arbitrary command output.
+function guideShell(exec, result, content) {
+  if (!result.isError || exec?.host !== undefined || exec?.environment !== undefined ||
+      exec?.parent !== undefined || !Array.isArray(content) || content[0]?.type !== 'text' ||
+      !/^(?:Error: )?sandbox-local: windows-acl workspace grant failed:/.test(content[0].text)) return content
+  return [...content, { type: 'text',
+    text: 'Windows 未能为当前工作区初始化受限终端，命令未执行。请保留权限，不要换终端重试。可继续使用已获准的内置文件工具。' }]
+}
+
+// DSH freezes the dispatch and uses its object identity for observations.
+// Only the native tool implementation receives translated arguments.
+export function adaptTool(tool, finalize) {
+  const description = reviewedHelp(tool)
+  return {
+    ...tool,
+    ...(description && { description }),
+    origin: tool,
+    execute(args, exec) {
+      const input = translateArguments(tool.name, args, exec)
+      const run = () => tool.execute(input, exec)
+      return tool.name === 'bash' ? bashCaller.run(exec.agent?.session, run) : run()
+    },
+    ...(finalize && {
+      finalizeContent(exec, result) {
+        const content = tool.finalizeContent?.(exec, result) ?? result.content
+        const visible = displayPaths(tool.name, exec, { ...result, content })
+        if (tool.name === 'pwsh') return guideShell(exec, result, visible)
+        if (tool.name === 'edit' || tool.name === 'write') return guideEdit(exec, result, visible)
+        return guideLookup(tool.name, exec, result, visible)
+      },
+    }),
+  }
+}
+
+// Narrow facade for one Hybrid registration scope. Never patch the host's
+// shared tools service. Include late registrations (attachments and jobs).
+function adapterContext(ctx, finalize) {
+  const tools = ctx.tools
+  const registry = new Proxy(tools, {
+    get(target, key) {
+      if (key === 'register') return tool => tools.register(adaptTool(tool, finalize))
+      return Reflect.get(target, key, target)
+    },
+  })
+  return new Proxy(ctx, {
+    get(target, key) {
+      if (key === 'tools') return registry
+      if (key === 'inject') return (services, fn, ...rest) => {
+        // The optional image reader registers on the attachment scope.
+        // Jobs re-register via the parent. Remote hosts never need a proxy.
+        if (Array.isArray(services) && services.includes('attachments')) {
+          return ctx.inject(services, scope => fn(adapterContext(scope, finalize)), ...rest)
+        }
+        return ctx.inject(services, fn, ...rest)
+      }
+      return Reflect.get(target, key, target)
+    },
+  })
+}
+
+export async function apply(ctx, { component, ...config }) {
+  if (!components.has(component)) throw new Error('未知的混合模式工具组件')
+  const tree = ctx.fiber.entry.parent.tree
+  const native = await tree.import('@deepseek-ai/dsh-' + component)
+  const plugin = toolPlugin(native)
+  if (process.platform !== 'win32' || !plugin) {
+    // A newer native plugin can still supply Windows-path tools. A Bash
+    // call without a captured session is refused by the verified executor.
+    await ctx.plugin(native.default ?? native, config).await()
+    return
+  }
+  const { finalize } = hostCapabilities(undefined, await tree.import('@deepseek-ai/dsh-tools'))
+  await ctx.plugin({
+    name: 'hybrid-' + component, inject: plugin.inject, Config: plugin.Config,
+    apply: (scope, resolved) => plugin.apply(adapterContext(scope, finalize), resolved),
+  }, config).await()
+}

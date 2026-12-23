@@ -1,0 +1,331 @@
+// Offline acceptance check for the Windows desktop build. Only the tool calls
+// are scripted. The prompt, preset, file observations and tools come from DSH.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { withPreset } from './dsh-fixture.mjs'
+import { checkLog } from './check-log.mjs'
+import { checkPrivacy } from './check-privacy.mjs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { checkInstalledLog } from './check-installed-log.mjs'
+import { checkInstalledNavigation } from './check-installed-navigation.mjs'
+import { checkSkillSession } from './check-skill-session.mjs'
+import { checkPaths } from './check-paths.mjs'
+import { cleanScratch } from './check-scratch.mjs'
+import { adaptTool } from '../hybrid-shell-preset/guard/tool-adapter.js'
+
+const bundle = fileURLToPath(new URL('../hybrid-shell-preset/', import.meta.url))
+
+if (process.versions.electron) {
+  const project = process.cwd()
+  assert.match(basename(process.env.DSH_HOME), /^dsh-course-[a-zA-Z0-9]{6}$/)
+  assert.equal(project, join(process.env.DSH_HOME, 'project'))
+  assert.deepEqual(readdirSync(project), [])
+  await run(project, process.argv.includes('--shell'))
+  if (process.argv.includes('--installed')) {
+    const skillHome = process.env.DSH_CHECK_HOME
+    await withPreset({ project, bundle, skillHome }, runtime => checkInstalledLog(runtime, skillHome))
+    // Independent, fixed scenarios. Never escalate a failed navigation call.
+    if (process.argv.includes('--shell')) {
+      await withPreset({ project, bundle, skillHome, benchmark: true },
+        runtime => checkInstalledNavigation(runtime, skillHome, 'danger-full-access'))
+    }
+    await withPreset({ project, bundle, skillHome },
+      runtime => checkInstalledNavigation(runtime, skillHome, 'workspace-write'))
+    await withPreset({ project, bundle, skillHome }, runtime => checkSkillSession(runtime, skillHome))
+  }
+} else {
+  const [exe, ...flags] = process.argv.slice(2)
+  if (!exe || exe.startsWith('--') || new Set(flags).size !== flags.length ||
+      flags.some(flag => !['--shell', '--installed'].includes(flag))) {
+    console.error('用法  node scripts/check-coding.mjs "DeepSeek Harness.exe 的完整路径" [--shell] [--installed]')
+    process.exit(2)
+  }
+  // Keep cleanup in the parent, including when the desktop runtime times out.
+  const parent = realpathSync(tmpdir())
+  const scratch = mkdtempDisposableSync(join(parent, 'dsh-course-'))
+  try {
+    const project = join(scratch.path, 'project')
+    const temp = join(scratch.path, 'temp')
+    mkdirSync(project)
+    mkdirSync(temp)
+    execFileSync(resolve(exe), ['--expose-internals', fileURLToPath(import.meta.url), ...flags], {
+      cwd: project,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: scratch.path, TEMP: temp, TMP: temp,
+        DSH_CHECK_NODE: process.execPath, DSH_CHECK_HOME: resolve(process.env.DSH_HOME || join(homedir(), '.dsh')) },
+      stdio: 'inherit',
+      windowsHide: true,
+      // Each skill check starts a fresh restricted shell. Keep the per-call
+      // deadlines, including during the longer multi-session acceptance run.
+      timeout: flags.includes('--installed') ? 180_000 : 90_000,
+    })
+  } finally {
+    cleanScratch(scratch, parent)
+  }
+}
+
+async function run(project, checkShell) {
+  await withPreset({ project, bundle }, async runtime => {
+    const { ctx, version, load, registry, preset, control, splitStore } = runtime
+    console.log('DSH', version)
+    const session = await createSession(ctx, project, splitStore)
+    const agent = { id: 'practice', session }
+    const { createScope } = await load('dsh-scope')
+    const scope = createScope(ctx, agent)
+    agent.ctx = scope.ctx
+    await ctx.agentPresets.mount(agent.ctx, preset.id)
+    const removeMockModel = ctx.systemPrompt.variable('model', () => 'offline')
+    const prompt = await ctx.systemPrompt.assemble({ scope: agent, agent, signal: AbortSignal.timeout(10_000) })
+    // The log check mounts the actual agent loop, which supplies this variable.
+    await removeMockModel()
+    const { renderPrompt } = await load('dsh-system-prompt')
+    const rendered = renderPrompt(prompt)
+    const prefix = preset.plugins.find(row => row.id === 'persona').config.prefix
+    assert.ok(rendered.includes(prefix.replace('{{model}}', 'offline')))
+    for (const marker of [
+      'coursework', 'DeepSeek Harness', '`glob`', '`grep`', '`read`', '`edit`', '`write`',
+      'project-navigator', 'windows-shell-check', 'DSH_HYBRID_BIN', '--refresh', 'native `read`',
+      'reuse an unchanged session read', 'Preserve user edits', 'Reread on conflicts',
+      'logs with `grep` first', '`offset`', '`limit`', 'win-native-boundaries', 'log-triage',
+      'Use known paths directly', 'only for unknown paths', 'Stop at sufficient evidence',
+      'only in `danger-full-access`', 'Never bypass denials or file checks', 'Never restore secrets',
+    ]) assert.ok(prefix.includes(marker), `助手指引缺少 ${marker}`)
+    assert.ok(prefix.length <= 1200, '复核新增常驻说明是否可以移至按需指引')
+    checkShellDescriptions(ctx, agent, prompt.tools)
+    const tools = prompt.tools.map(tool => tool.name)
+    for (const name of ['glob', 'grep', 'read', 'edit', 'write', 'pwsh']) assert.ok(tools.includes(name), name)
+    assert.ok(!tools.includes('apply_patch'))
+    console.log('通过：混合预设已加载学习和编程指引，文件工具可用。')
+
+    let id = 0
+    async function call(name, args, expectedError) {
+      const { results } = await ctx.tools.execute({
+        agent, signal: AbortSignal.timeout(25_000),
+        calls: [{ id: String(++id), name, arguments: JSON.stringify(args) }],
+      })
+      const { result } = results[0]
+      assert.equal(result.isError, !!expectedError, result.error?.message ?? `${name} 应拒绝并返回 ${expectedError}`)
+      if (expectedError) assert.equal(result.error.info.code, expectedError)
+      return result.value
+    }
+    await exercise(call)
+    await checkPaths({ ctx, agent, project })
+
+    // A bare control preset must still reach the host's original intent handlers.
+    await registry.mount(agent.ctx, control.id)
+    assert.equal(registry.composedPreset(agent.ctx), control.id)
+    const target = await ctx.fs.resolve('notes.txt', { cwd: project })
+    for (const event of ['fs/edit-intent', 'fs/write-intent', 'fs/delete-intent']) {
+      const result = await ctx.waterfall(event, target, { agent }, () => 'unchanged')
+      assert.equal(result, 'unchanged', event)
+    }
+    await call('read', { file_path: 'notes.txt' })
+    await registry.mount(agent.ctx, preset.id)
+    await call('edit', { file_path: 'notes.txt', old_string: '保留', new_string: '改写' }, 'FS_NOT_OBSERVED')
+    assert.equal(readFileSync('notes.txt', 'utf8'), '保留这份笔记。\n')
+    console.log('通过：对照预设沿用原有规则，切回混合模式后不能沿用对照预设的读取记录。')
+    if (checkShell) {
+      const { setSandboxMode } = await load('dsh-sandbox-policy')
+      await exerciseShell(call, mode => {
+        setSandboxMode(session, mode)
+        assert.equal(ctx.sandboxPolicy.resolve({ session }).mode, mode)
+      })
+    }
+    await scope.dispose()
+    await checkLog(runtime)
+  })
+  await withPreset({ project, bundle }, checkPrivacy)
+  if (checkShell) await withPreset({ project, bundle, jobs: true }, checkBackground)
+}
+
+// Check the model's actual view and the native definitions. An upstream
+// change must stay visible until reviewed, including for background jobs.
+function checkShellDescriptions(ctx, agent, tools, jobs = false) {
+  for (const name of ['bash', 'pwsh']) {
+    const projection = tools.find(t => t.name === name)
+    const tool = ctx.tools.get(name, agent)
+    assert.ok(projection && tool?.origin, name)
+    assert.equal(projection.description, tool.description)
+    assert.equal(tool.parameters, tool.origin.parameters)
+    assert.deepEqual(projection.parameters, tool.origin.parameters)
+    assert.equal(!!projection.parameters.properties.run_in_background, jobs)
+    const updated = tool.origin.description + ' Additional policy warning.'
+    const newer = adaptTool({ ...tool.origin, description: updated }, true)
+    assert.equal(newer.description, updated, '宿主更新说明时必须保留新原文')
+    if (tool.description === tool.origin.description) {
+      console.warn(name + ' 使用宿主原文，请复核新版说明与输入开销。')
+      continue
+    }
+    assert.ok(tool.description.length < tool.origin.description.length / 2)
+    assert.match(tool.description, /resolved absolute targets/)
+    assert.match(tool.description, /Never bypass/)
+    assert.match(tool.description, name === 'bash' ? /Full access only/ : /ConstrainedLanguage/)
+  }
+}
+
+// Use a live local agent so the official jobs registry tracks the owner.
+// This check never submits a prompt to a provider.
+async function checkBackground({ ctx, load, mount, preset }) {
+  const llm = await load('dsh-llm')
+  await mount(llm)
+  class Offline extends llm.LlmAdapter {
+    async *stream() { throw new Error('后台验证不应请求模型') }
+  }
+  ctx.llm.registerAdapter(['offline'], new Offline())
+  await mount(await load('dsh-agent-loop'), { maxParallelToolCalls: 1 })
+  const handle = await ctx.agents.create({
+    sessionId: 'job-check', meta: { cwd: process.cwd(), agentPreset: preset.id },
+    agentOptions: { provider: 'offline', model: 'fixed' },
+    setup: async scope => { await ctx.agentPresets.mount(scope, preset.id) },
+  })
+  try {
+    const { agent } = handle
+    const { setSandboxMode } = await load('dsh-sandbox-policy')
+    const prompt = await ctx.systemPrompt.assemble({ scope: agent, agent, signal: AbortSignal.timeout(10_000) })
+    checkShellDescriptions(ctx, agent, prompt.tools, true)
+    const run = id => ctx.tools.execute({
+      agent, signal: AbortSignal.timeout(15_000),
+      calls: [{ id, name: 'bash', arguments: JSON.stringify({
+        command: 'printf job-ok', description: 'Check a local job', run_in_background: true,
+      }) }],
+    })
+    setSandboxMode(agent.session, 'danger-full-access')
+    const { results: [{ result }] } = await run('full')
+    assert.equal(result.value?.kind, 'background', result.error?.message)
+    const job = await ctx.jobs.wait(result.value.jobId, 10_000, agent.id)
+    assert.equal(job.status, 'completed')
+    assert.equal(job.exitCode, 0)
+    setSandboxMode(agent.session, 'read-only')
+    const { results: [denied] } = await run('restricted')
+    assert.equal(denied.result.error?.info?.code, 'SHELL_PERMISSION_DENIED')
+    console.log('通过：完全访问时后台 Git Bash 任务正常完成，改为只读后不能启动新任务。')
+  } finally {
+    await handle.dispose()
+  }
+}
+
+async function exerciseShell(call, setMode) {
+  const run = (name, command, error) => call(name, { command, description: '检查命令选择和会话权限' }, error)
+  writeFileSync('commands.txt', 'Example Get-Service\n')
+  // Change only this disposable session. Never retry a denied command with more access.
+  setMode('danger-full-access')
+  // This runs in the disposable child. An empty search directory rules out
+  // accidentally invoking bare bash. The original environment is restored.
+  const savedPath = process.env.PATH
+  const dir = join(process.cwd(), 'Bash 目录')
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'present.txt'), 'test', { flag: 'wx' })
+  try {
+    process.env.PATH = dir
+    const probe = await call('bash', {
+      command: 'test -f present.txt && /usr/bin/uname.exe -s',
+      workdir: '/' + dir[0].toLowerCase() + dir.slice(2).replaceAll('\\', '/'),
+      description: 'Validate the Git Bash program and working directory without a PATH candidate',
+    })
+    assert.equal(probe.exitCode, 0, probe.stderr.text)
+    assert.match(probe.stdout.text, /^MINGW(?:32|64|ARM64)_NT-/)
+    console.log('通过：临时进程 PATH 中没有 bash 时，仍能在中文和空格目录中运行已验证的 Git Bash。')
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH
+    else process.env.PATH = savedPath
+  }
+  const search = await run('bash', 'grep -F "Get-Service" commands.txt')
+  assert.equal(search.exitCode, 0, search.stderr.text)
+  assert.equal(search.stdout.text.trim(), 'Example Get-Service')
+  const service = await run('pwsh', 'Get-Service -Name EventLog | Select-Object -ExpandProperty Name')
+  assert.equal(service.exitCode, 0, service.stderr.text)
+  assert.equal(service.stdout.text.trim(), 'EventLog')
+  console.log('通过：Git Bash 找到含 Get-Service 的原文，PowerShell 查到 Windows 事件日志服务。')
+
+  await run('bash', 'get-service EventLog', 'SHELL_ROUTING_MISMATCH')
+  await run('pwsh', 'export DSH_EXERCISE=1', 'SHELL_ROUTING_MISMATCH')
+  console.log('通过：两次选错命令工具均在执行前被拒绝。')
+
+  setMode('read-only')
+  await run('bash', 'echo test', 'SHELL_PERMISSION_DENIED')
+  const git = await run('pwsh', 'git --version')
+  assert.equal(git.sandbox.mode, 'read-only')
+  assert.equal(git.exitCode, 0, git.stderr.text)
+  assert.match(git.stdout.text, /git version/)
+  setMode('workspace-write')
+  await run('bash', 'echo test', 'SHELL_PERMISSION_DENIED')
+  console.log('通过：只读和只能改项目文件时均禁止 Bash，只读 PowerShell 可查看 Git 版本。')
+}
+
+async function createSession(ctx, project, splitStore) {
+  if (!splitStore) return ctx.sessions.create('practice', { meta: { cwd: project } })
+  // No sessionPersistence backend is mounted. This data stays in memory.
+  const data = await ctx.sessionData.create('practice', { cwd: project })
+  ctx.effect(() => () => data.close())
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  const detach = ctx.sessions.enter(session)
+  ctx.effect(() => detach)
+  ctx.sessions.announce(session)
+  return session
+}
+
+async function exercise(call) {
+  const source = 'export function passed(score) {\n  return score > 60\n}\n'
+  const student = '// 课堂笔记：60 分也算及格。\n' + source.replaceAll('score', 'points')
+  const notes = '保留这份笔记。\n'
+  const checks = `import assert from 'node:assert/strict'
+const { passed } = await import('./' + process.argv[2])
+assert.equal(passed(59), false)
+assert.equal(passed(60), true, 'boundary-60')
+assert.equal(passed(61), true)
+console.log('59/60/61 OK')
+`
+  await call('write', { file_path: 'check.mjs', content: checks })
+  assert.equal(readFileSync('check.mjs', 'utf8'), checks)
+  writeFileSync('notes.txt', notes)
+  const targets = ['normal.mjs', 'shared.mjs']
+  for (const file of targets) writeFileSync(file, source)
+  const files = readdirSync('.').sort()
+  const listed = await call('glob', { pattern: '*.mjs' })
+  const found = await call('grep', { pattern: 'return score > 60', include: '*.mjs' })
+  assert.deepEqual(listed.paths.map(p => basename(p)).sort(), ['check.mjs', ...targets])
+  assert.deepEqual(found.matches.map(m => basename(m.path)).sort(), targets)
+
+  async function verify(file, fixed) {
+    // DSH's bundled Node may not be on the desktop user's PATH.
+    const node = process.env.DSH_CHECK_NODE.replaceAll("'", "''")
+    const result = await call('pwsh', { description: 'Check the passing grade boundary', command: `& '${node}' check.mjs ${file}` })
+    assert.equal(result.sandbox.mode, 'workspace-write')
+    assert.equal(result.exitCode, fixed ? 0 : 1, result.stderr.text)
+    if (fixed) assert.match(result.stdout.text, /59\/60\/61 OK/)
+    else assert.match(result.stderr.text, /boundary-60/)
+  }
+  async function prepare(file_path) {
+    const { lines } = await call('read', { file_path })
+    const old_string = lines.find(line => line.text.includes(' > 60')).text
+    return { file_path, old_string, new_string: old_string.replace(' > 60', ' >= 60') }
+  }
+
+  await call('edit', { file_path: 'normal.mjs', old_string: '> 60', new_string: '>= 60' }, 'FS_NOT_OBSERVED')
+  await call('write', { file_path: 'normal.mjs', content: 'unexpected' }, 'FS_NOT_OBSERVED')
+  assert.equal(readFileSync('normal.mjs', 'utf8'), source)
+  for (const file of targets) {
+    // First sandbox startup can change file metadata on Windows.
+    await verify(file, false)
+    let edit = await prepare(file)
+    if (file === 'shared.mjs') {
+      // Simulate a student saving the same file in their editor.
+      writeFileSync(file, student)
+      await call('edit', edit, 'FS_STALE_VERSION')
+      await call('write', { file_path: file, content: source }, 'FS_STALE_VERSION')
+      assert.equal(readFileSync(file, 'utf8'), student)
+      edit = await prepare(file)
+      assert.match(edit.old_string, /points/)
+    }
+    await call('edit', edit)
+    await verify(file, true)
+  }
+  assert.equal(readFileSync('normal.mjs', 'utf8'), source.replace(' > 60', ' >= 60'))
+  assert.equal(readFileSync('shared.mjs', 'utf8'), student.replace(' > 60', ' >= 60'))
+  assert.equal(readFileSync('check.mjs', 'utf8'), checks)
+  assert.equal(readFileSync('notes.txt', 'utf8'), notes)
+  assert.deepEqual(readdirSync('.').sort(), files)
+  console.log('通过：未读和过期的编辑均被拒绝。两份作业修复后均通过 59、60、61 分测试，批注、变量改名和无关文件保留。')
+}

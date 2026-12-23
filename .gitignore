@@ -1,0 +1,17 @@
+# Local DSH plugin metadata the loader may create next to a bundle
+.cordis/
+
+# Dependency and build artifacts
+node_modules/
+*.log
+
+# OS/editor noise
+Thumbs.db
+.DS_Store
+
+.env
+.env.*
+*.zip
+*.pending
+*.tmp
+/dist/

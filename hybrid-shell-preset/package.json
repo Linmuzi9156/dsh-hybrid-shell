@@ -1,0 +1,27 @@
+{
+  "name": "@local/dsh-hybrid-shell",
+  "version": "1.10.0",
+  "private": true,
+  "type": "module",
+  "description": "Adds the Hybrid agent preset with session permission checks for Git Bash and sandbox-aware PowerShell.",
+  "exports": {
+    "./guard": "./guard/index.js",
+    "./bash-executor": "./guard/bash-executor.js",
+    "./tools": "./guard/tool-adapter.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "guard",
+    "skills",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

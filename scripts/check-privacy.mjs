@@ -1,0 +1,165 @@
+// Exercise the actual desktop request boundary with invented data. The adapter
+// receives every request locally. No desktop profile or provider is mounted.
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { offlineStep } from './dsh-fixture.mjs'
+
+const file = 'privacy.log'
+const page = 'privacy-page.log'
+const fault = 'FATAL src/alpha.ts:27 ENOENT'
+const log = [
+  'Build status 0 errors, 0 warnings',
+  'INFO Authorization: Bearer MockHiddenAuth',
+  ...Array.from({ length: 40 }, (_, i) =>
+    '10:30:' + String(i).padStart(2, '0') + ' ERROR retry src/rpc.ts:9 ETIMEDOUT token=MockHiddenRetry'),
+  fault + ' api_key=MockHiddenKey',
+  '-----BEGIN PRIVATE KEY-----',
+  'PEMROWMockHiddenPem',
+  '-----END PRIVATE KEY-----',
+  'password="MockHiddenStart',
+  'BODYROW MockHiddenMiddle',
+  'MockHiddenEnd"',
+  'token=',
+  'VALUEONLYMockHiddenPending',
+  // Native read and grep both truncate before the @ in the URL, and before
+  // the opening field name on the next line. Its value continues on line 54.
+  'INFO url=https://MockHiddenUser:MockHiddenPass' + 'x'.repeat(2500) + '@example.invalid',
+  'INFO ' + 'y'.repeat(2500) + ' password="MockHiddenSplit',
+  'MOREBLOCK MockHiddenTail"',
+  'ERROR src/after.ts:14 EACCES',
+].join('\r\n')
+const files = {
+  [file]: log,
+  [page]: [
+    ...Array(251).fill('SCANROW token=MockHiddenBulk'),
+    ...Array(1748).fill('idle'),
+    '-----BEGIN PRIVATE KEY-----',
+    'CAPROWMockHiddenBoundary',
+    '-----END PRIVATE KEY-----',
+    'ERROR src/tail.ts:77 EACCES',
+  ].join('\n'),
+  'privacy-note.txt': 'PLAIN_REFERENCE test fixture\n',
+  'scan.jsonl': '{}\n{"token":"MockHiddenJson","event":"CHECK_JSON_ENOENT"}\n',
+  'scan.ndjson': '{"event":"CHECK_STREAM_EIO","password":"MockHiddenStream"}\n',
+  'scan.log.txt': 'Authorization: Bearer\r\nCHECK_WRAP_MockHiddenText\r\nWARN retry\r\n',
+}
+
+const read = (args = {}) => ({ name: 'read', args: { file_path: file, ...args } })
+const grep = (pattern, include) => ({ name: 'grep', args: { pattern, include } })
+// Start inside a key, without an earlier full read. Search only by synthetic
+// row labels, never by a hidden value. Exercise both exact and glob filters.
+const steps = [
+  read({ offset: 45, limit: 1 }),
+  grep('Authorization|FATAL|PEMROW|BODYROW|VALUEONLY|url=|MOREBLOCK', file),
+  read({ offset: 48, limit: 8 }),
+  read({ offset: 51, limit: 1 }),
+  read(),
+  read({ offset: 40, limit: 4 }),
+  grep('MOREBLOCK|src/alpha|CAPROW|PLAIN_REFERENCE', '*'),
+  { name: 'read', args: { file_path: page } },
+  { name: 'read', args: { file_path: page, offset: 2001 } },
+  grep('SCANROW', page),
+  { name: 'read', args: { file_path: 'scan.jsonl', offset: 2, limit: 1 } },
+  { name: 'read', args: { file_path: 'scan.ndjson' } },
+  { name: 'read', args: { file_path: 'scan.log.txt', offset: 2, limit: 1 } },
+  grep('CHECK_JSON_ENOENT|CHECK_STREAM_EIO|CHECK_WRAP_', 'scan.*'),
+]
+
+export async function checkPrivacy({ ctx, load, mount, preset, control }) {
+  for (const [name, body] of Object.entries(files)) writeFileSync(name, body, { flag: 'wx' })
+  const llm = await load('dsh-llm')
+  await mount(llm)
+  const requests = []
+  class Inspect extends llm.LlmAdapter {
+    async *stream(request) {
+      const tools = request.messages.filter(message => message.role === 'tool')
+      const last = tools.at(-1)
+      const index = requests.length
+      requests.push({
+        leaked: JSON.stringify(request).includes('MockHidden'),
+        count: tools.length,
+        failed: last?.isError,
+        text: last?.content.map(block => block.text).join('\n'),
+      })
+      yield* offlineStep(steps[index], index + 1, 'done')
+    }
+  }
+  ctx.llm.registerAdapter(['offline'], new Inspect())
+  await mount(await load('dsh-agent-loop'), { maxParallelToolCalls: 1 })
+  const results = []
+  ctx.on('tools/result', (exec, result) => {
+    if (exec.agent?.session.id !== 'privacy-' + preset.id || exec.parent !== undefined) return
+    results.push({
+      callId: exec.callId,
+      projected: result.value != null && result.meta != null,
+      leaked: JSON.stringify([result.value, result.meta]).includes('MockHidden'),
+    })
+  })
+
+  async function run(id) {
+    requests.length = 0
+    const handle = await ctx.agents.create({
+      sessionId: 'privacy-' + id,
+      meta: { cwd: process.cwd(), agentPreset: id },
+      agentOptions: { provider: 'offline', model: 'fixed-steps' },
+      setup: async scope => { await ctx.agentPresets.mount(scope, id) },
+    })
+    try {
+      handle.agent.followup(llm.createUserMessage({
+        content: [{ type: 'text', text: 'Inspect privacy.log.' }], source: { kind: 'user' },
+      }))
+      await handle.agent.whenIdle()
+      assert.equal(requests.length, steps.length + 1, id)
+      for (const [i, request] of requests.entries()) {
+        assert.equal(request.count, i, id)
+        assert.ok(!request.failed, id + ' 第 ' + i + ' 步调用失败')
+        if (id === preset.id) assert.ok(!request.leaked, '第 ' + i + ' 步后的模型请求包含虚构敏感值')
+      }
+      for (const [name, body] of Object.entries(files)) assert.equal(readFileSync(name, 'utf8'), body)
+      return requests.slice(1).map(request => request.text)
+    } finally {
+      await handle.dispose()
+    }
+  }
+
+  // The control establishes that each call would actually include a canary.
+  const original = await run(control.id)
+  assert.ok(original.every(text => text.includes('MockHidden')))
+  assert.ok(original[1].includes('MockHiddenUser') && original[1].includes('line truncated'))
+  assert.ok(!original[2].includes('MockHiddenSplit') && original[2].includes('MockHiddenTail'))
+  assert.equal(original[4].match(/ETIMEDOUT/g)?.length, 40)
+  assert.ok(original[6].includes('PLAIN_REFERENCE') && original[6].includes('MockHiddenBoundary'))
+  assert.ok(original[9].includes('250 of 251 matches'))
+
+  const [key, hits, range, pending, summary, exact, mixed, first, tail, bulk, json, stream, wrap, extra] = await run(preset.id)
+  assert.deepEqual(results.map(r => r.callId), steps.map((_, i) => 'call-' + (i + 1)))
+  for (const result of results) {
+    assert.ok(result.projected, result.callId + ' 缺少工具值或展示数据')
+    assert.ok(!result.leaked, result.callId + ' 的工具值或展示数据残留虚构敏感值')
+  }
+  assert.ok(key.includes('45: ') && key.includes('Use offset=46 to continue'))
+  assert.ok(pending.includes('51: ') && pending.includes('Use offset=52 to continue'))
+  for (const number of [2, 43, 45, 48, 51, 52, 54]) assert.ok(hits.includes('Line ' + number + ':'))
+  for (const text of [hits, mixed]) {
+    assert.ok(text.includes('Line 43: ' + fault))
+    assert.ok(text.includes('Line 54:'))
+  }
+  assert.ok(range.includes('48: ') && range.includes('54: ') && range.includes('55: ERROR src/after.ts:14 EACCES'))
+  assert.ok(summary.includes('43: ' + fault))
+  assert.ok(summary.includes('错误线索 42 行，警告 0 行'), '零计数不能被计入诊断')
+  assert.ok(/^3: .*ETIMEDOUT.*共 40 次，末次第 42 行/m.test(summary))
+  assert.equal(summary.match(/ETIMEDOUT/g)?.length, 1)
+  assert.equal(exact.match(/ETIMEDOUT/g)?.length, 3)
+  assert.ok(exact.includes('43: ' + fault))
+  assert.ok(mixed.includes('Line 2001:'))
+  assert.ok(first.includes('Use offset=2001 to continue'))
+  assert.ok(tail.includes('2001: ') && tail.includes('2003: ERROR src/tail.ts:77 EACCES'))
+  assert.ok(bulk.includes('250 of 251 matches') && bulk.includes('Line 250:'))
+  assert.ok(json.includes('2: ') && json.includes('CHECK_JSON_ENOENT') && json.includes('【已隐藏】'))
+  assert.ok(stream.includes('CHECK_STREAM_EIO') && stream.includes('【已隐藏】'))
+  assert.ok(wrap.includes('2: 【已隐藏】'))
+  assert.ok(['scan.jsonl','scan.ndjson','scan.log.txt','CHECK_JSON_ENOENT','CHECK_STREAM_EIO'].every(k => extra.includes(k)))
+  assert.equal(extra.match(/【已隐藏】/g)?.length, 3)
+  console.log('通过：JSONL、NDJSON 和 .log.txt 的读取、指定行和混合搜索未出现虚构敏感值。')
+  console.log('通过：混合模式默认读、分段读、跨文件及 251 条匹配搜索均已核对。模型请求、工具值和展示数据未出现虚构敏感值。40 次重试合并后保留首末行，原文件和对照预设保持原样。')
+}

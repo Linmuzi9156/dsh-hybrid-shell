@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hybrid shell preset",
+    "description": "For programming, coursework and DSH customization. Hybrid prefers built-in file tools for code changes and chooses Git Bash or PowerShell according to session permissions."
+  }
+}

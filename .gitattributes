@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+# Skill indexes and parity checks use the exact LF bytes of these modules.
+/hybrid-shell-preset/skills/**/*.mjs text eol=lf
+/hybrid-shell-preset/skills/**/SKILL.md text eol=lf
+/hybrid-shell-preset/skills/**/.sync.json text eol=lf
+/hybrid-shell-preset/guard/**/*.js text eol=lf
+/hybrid-shell-preset/guard/**/*.mjs text eol=lf
+/hybrid-shell-preset/guard/session-bridge.mjs.template text eol=lf

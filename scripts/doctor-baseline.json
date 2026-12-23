@@ -1,0 +1,36 @@
+{
+  "version": "0.3.0-rc.4",
+  "official": {
+    "persona": "b89a6dd243ac53f0996dcd7f",
+    "agent-instructions": "6ffed27702cb03a7ecf3a445",
+    "time-context": "f48c825bce85ca38cf84b194",
+    "tool-bash": "dad2468c7997ebe8495dad71",
+    "tool-pwsh": "a2f4a180ec9415d73312f5bd",
+    "tool-fs": "df5f94c9df3e79b9d97e0ea4",
+    "tool-fs-search": "11e235fa0b38ea21e3c73d9e",
+    "tool-jobs": "d06e7b06907d730bc7b40a03",
+    "tool-schedule": "6bbf82612c68226c98c1df85",
+    "command-goal": "f14bdc5d84aa3f2ca806ebd3",
+    "tool-goal": "f331442ca6239485be2b85f2",
+    "planning": "072be697b77d4eee0093cc18",
+    "compaction": "9f0b874a6a50803c27dd8bfa",
+    "delegation": "4b81515b9184db7cedceba06",
+    "tool-ask-user": "2a7f69ee1c577a6808668846",
+    "tool-todo": "71379674a2f312162a9fac16",
+    "tool-web": "038d07119939ef5e486b5fab",
+    "tool-cordis": "e4034b520fc7277730a816db",
+    "skill-filesystem": "3f82e203210f24a51fe74e85",
+    "tool-skill": "2067cb8e351e120aa4a9741c",
+    "present": "6e4830c5e96be35d869abea2",
+    "tool-plugin-manager": "210fdf89a6872f6c8fc9cd53",
+    "tool-plugin-market": "d1b8cab9c10fc8ae62d618b4"
+  },
+  "custom": {
+    "persona": "e054ff3e5d532eac29ae22a5",
+    "tool-bash": "7fbeb6a068d8c2f2ef53df9b",
+    "tool-pwsh": "1d4319b8b05c8f55a0c8940a",
+    "tool-fs": "d662a7ec1d51788382da2ea2",
+    "tool-fs-search": "b8d64ca6319f484bc1d5aa4c",
+    "tool-skill": "de2e9ffae4783166474a0a6b"
+  }
+}

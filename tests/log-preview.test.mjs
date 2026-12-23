@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { compactLogPreview } from '../hybrid-shell-preset/guard/log-preview.js'
+import { cases } from '../scripts/bench-cases.mjs'
+
+const build = cases.find(task => task.id === 'log').files['build.log'].trimEnd().split('\n')
+const progress = (count, start = 1) =>
+  Array.from({ length: count }, (_, i) => `[INFO] Indexing item ${start + i}`)
+
+// Matches dsh-tool-fs read-render's formatReadOutput.
+function read(lines, footer = `(End of file - total ${lines.length} lines)`) {
+  return [
+    '<path>D:/test/build.log</path>', '<type>file</type>', '<content>',
+    ...lines.map((line, i) => `${i + 1}: ${line}`),
+    '', footer, '</content>',
+  ].join('\n')
+}
+
+test('长日志预览保留警告、错误、失败总结和每段首尾两行，标明原始范围和恢复方式', () => {
+  const input = read(build)
+  const short = compactLogPreview(input)
+  assert.ok(short.length < input.length / 10)
+  const lines = short.split('\n')
+  for (const i of [1, 2, 11, 12, 13, 14, 15, 1135, 1136, 1137, 1138, 1139, 1998, 1999, 2000]) {
+    assert.ok(lines.includes(`${i}: ${build[i - 1]}`))
+  }
+  const gaps = [...short.matchAll(/omitted progress lines (\d+-\d+)\. Use read with offset and limit/g)]
+  assert.deepEqual(gaps.map(match => match[1]), ['3-10', '16-1134', '1140-1997'])
+  assert.deepEqual(lines.slice(0, 3), input.split('\n').slice(0, 3))
+  assert.deepEqual(lines.slice(-3), input.split('\n').slice(-3))
+  assert.equal(compactLogPreview(short), short)
+})
+
+test('按字节或按行数截断的返回仍保留原始续读位置，不补入超出窗口的内容', () => {
+  for (const [count, footer] of [
+    [1826, '(Output capped. Showing lines 1-1826. Use offset=1827 to continue.)'],
+    [1500, '(Showing lines 1-1500 of 2000. Use offset=1501 to continue.)'],
+  ]) {
+    const input = read(build.slice(0, count), footer).replace('build.log', 'build.LOG')
+    const short = compactLogPreview(input)
+    assert.ok(short.length < input.length / 10)
+    assert.ok(short.includes('1137: ' + build[1136]))
+    assert.ok(short.endsWith(`${count}: ${build[count - 1]}\n\n${footer}\n</content>`))
+    assert.ok(!short.includes(build.at(-1)))
+  }
+})
+
+test('其他严格递增的进度也可合并，警告、堆栈、可疑后缀、空行及未知文本原样保留', () => {
+  const details = [
+    'WARN timeout', 'ERROR EIO', 'Exception: bad input', '    at run (src/index.ts:48:20)',
+    'FATAL', '警告', '', 'INFO processing module-0111 failed', 'INFO processing module-0112 ',
+    '[INFO] Indexing item 111\u001b[0m', 'INFO processing module-0114 ... (line truncated to 2000 chars)',
+  ]
+  const input = read([...progress(110), ...details, ...progress(110, 122)])
+  const short = compactLogPreview(input)
+  assert.ok(short.length < input.length / 2)
+  assert.ok(short.includes(details.map((line, i) => `${i + 111}: ${line}`).join('\n')))
+})
+
+test('异常编号、前缀、位宽或进度类型变化均保留交界处两侧的原文', () => {
+  const input = read([
+    ...progress(100), ...progress(20, 100), ...progress(20, 500),
+    ...progress(20, 520).map(line => line.replace('item', 'file')),
+    ...progress(20, 540).map(line => line.replace('item ', 'file 0')),
+    ...progress(40, 560).map(line => line.replace('Indexing item ', 'loading file 0')),
+  ])
+  const short = compactLogPreview(input)
+  assert.ok(short.length < input.length / 2)
+  const lines = input.split('\n')
+  for (const boundary of [100, 120, 140, 160, 180]) {
+    assert.ok(short.includes(lines.slice(boundary + 1, boundary + 5).join('\n')))
+  }
+})
+
+test('分数型进度只在分母固定、分子有效且逐次加一时合并', () => {
+  const run = (start, total, count) =>
+    Array.from({ length: count }, (_, i) => `INFO processing ${start + i}/${total}`)
+  const input = read([...run(0, 200, 101), ...run(101, 210, 110), ...run(211, 210, 12)])
+  const short = compactLogPreview(input)
+  assert.deepEqual([...short.matchAll(/omitted progress lines (\d+-\d+)/g)].map(m => m[1]),
+    ['4-99', '104-209'])
+  const lines = short.split('\n')
+  for (const i of [0, 100, 101, 210, 211, 218, 222]) {
+    assert.ok(lines.includes(`${i + 1}: INFO processing ${i}/${i <= 100 ? 200 : 210}`))
+  }
+  for (const atypical of [
+    run(1, 0, 200), run(1, '0200', 200),
+    run(1, 200, 200).map(line => line + ' retry'),
+    run(1, 200, 200).map((line, i) => line.replace('/200', '/' + (i + 1))),
+    run(1, 500, 400).filter((_, i) => i % 2 === 0),
+  ]) {
+    assert.equal(compactLogPreview(read(atypical)), read(atypical))
+  }
+})
+
+test('保留小文件、短进度段、重复重试、错误和非严格进度格式', () => {
+  for (const lines of [
+    progress(50),
+    Array.from({ length: 30 }, () => progress(9)).flat(),
+    Array(200).fill('INFO processing module-0001'),
+    progress(200).map(line => line.replace('INFO', 'WARN')),
+    progress(200).map(line => line + ' failed'),
+    progress(200).map(line => line + ' // code'),
+  ]) {
+    assert.equal(compactLogPreview(read(lines)), read(lines))
+  }
+})
+
+test('源码路径、裸文本、未知或损坏的 DSH 格式均不处理', () => {
+  const valid = read(build)
+  for (const input of [
+    build.join('\n'),
+    valid.replace('build.log', 'build.log.js'),
+    valid.replace('<type>file', '<type>directory'),
+    valid.replace('<content>', '<content attr="value">'),
+    valid.replace('2: INFO', '4: INFO'),
+    valid.replace('1: INFO', '2: INFO'),
+    valid.replace('total 2000', 'total 1000'),
+    valid.replace('(End of file - total 2000 lines)', '(Output capped. Showing lines 1-2000. Use offset=20 to continue.)'),
+    valid.replace('</content>', ''),
+    valid + '\nother output',
+  ]) {
+    assert.equal(compactLogPreview(input), input)
+  }
+})

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "混合 Shell 预设",
+    "description": "适合日常编程、课程练习和 DSH 定制。优先用文件工具读写代码，按权限选择 Git Bash 或 PowerShell。"
+  }
+}
