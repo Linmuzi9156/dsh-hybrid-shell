@@ -88,7 +88,8 @@ async function run(project, checkShell) {
       'coursework', 'DeepSeek Harness', '`glob`', '`grep`', '`read`', '`edit`', '`write`',
       'project-navigator', 'windows-shell-check', 'DSH_HYBRID_BIN', '--refresh', 'native `read`',
       'reuse an unchanged session read', 'Preserve user edits', 'Reread on conflicts',
-      'logs with `grep` first', '`offset`', '`limit`', 'win-native-boundaries', 'log-triage',
+      'default `read` first', '`offset`', '`limit`', 'win-native-boundaries', 'log-triage',
+      'Skip skills for simple permitted commands', 'syntax checks only', 'instead of retrying regexes',
       'Use known paths directly', 'only for unknown paths', 'Stop at sufficient evidence',
       'only in `danger-full-access`', 'Never bypass denials or file checks', 'Never restore secrets',
     ]) assert.ok(prefix.includes(marker), `助手指引缺少 ${marker}`)

@@ -1,12 +1,13 @@
 ---
 name: win-native-boundaries
-description: Hybrid shell permissions, PowerShell routing, Git Bash paths and guard errors.
-whenToUse: In Hybrid, for unfamiliar Windows tasks, unclear shell choices or denials.
+description: Hybrid 仅排查权限拒绝、路径转换或路由不明。常规执行无需加载。
 ---
 
 # Hybrid shell guide
 
 Other presets follow their own tools and permissions.
+For a routine permitted command, use the appropriate shell directly.
+Do not load a second skill just to confirm a clear choice.
 
 ## Choose a shell
 
@@ -51,7 +52,8 @@ current native read. Navigator check only compares the script's own
 snapshot. It cannot authorize an edit. Use project-navigator for project
 maps, definitions and tests. Outside full access, search across files
 with native glob/grep in the permitted scope. For a known file use
-navigator find --in when needed. Use log-triage for long or repeated failures.
+navigator find --in when needed. For a known .log, start with a default read.
+Use log-triage for whole-file counts when the window is insufficient.
 Log preview counts apply only to the displayed range. Request exact lines
 with read offset and limit. Never reconstruct masked data or save a preview
 over a source file.
@@ -59,8 +61,9 @@ over a source file.
 Prefer the trusted skills in DSH_HOME/skills. Navigation and log results
 can reuse this session's earlier evidence. Pass --refresh to see it again.
 In local PowerShell, if DSH_HYBRID_BIN is set, prefix skill invocations
-with `$env:Path="$env:DSH_HYBRID_BIN;$env:Path";`. Check shell syntax via
-windows-shell-check on stdin without executing the supplied text.
+with `$env:Path="$env:DSH_HYBRID_BIN;$env:Path";`. Only for a requested
+syntax review or unclear dialect, pass text to windows-shell-check on
+stdin without executing the supplied text.
 
 ## Paths and jobs
 

@@ -123,3 +123,14 @@ test('源码路径、裸文本、未知或损坏的 DSH 格式均不处理', () 
     assert.equal(compactLogPreview(input), input)
   }
 })
+
+test('上传下载进度支持固定总量，保留失败、编号断点和文字后缀', () => {
+  const lines = Array.from({length: 300}, (_, i) => 'INFO uploading item ' + (i + 1) + '/300 OK')
+  lines[49] += ' failed'
+  lines[90] = 'INFO uploading item 90/300 OK'
+  lines[150] = 'INFO uploading item 151/300'
+  lines[190] += ' extra'
+  const text = compactLogPreview(read(lines))
+  for (const i of [49,50,51,90,91,92,150,151,152,190,191,192]) assert.ok(text.includes(i + ': ' + lines[i-1]))
+  assert.ok(text.length < read(lines).length / 4)
+})

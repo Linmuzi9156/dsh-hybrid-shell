@@ -3,6 +3,7 @@ import { bashCaller } from './bash-executor.js'
 import { withPwshCaller } from './pwsh-executor.js'
 import { hostCapabilities, toolPlugin } from './host-compat.js'
 import { displayPaths, translateArguments } from './paths.js'
+import { logSearchContent } from './log-read.js'
 
 const components = new Set(['tool-fs', 'tool-fs-search', 'tool-bash', 'tool-pwsh'])
 
@@ -31,9 +32,7 @@ function reviewedHelp({ name, description }) {
       createHash('sha256').update(description).digest('hex') === help.digest) return help.text
 }
 
-// Keep the entire 1.8 system prefix and tool catalog. Send a short
-// follow-up only for one native hit, after the first request. Never
-// synthesize a hit or suppress the original result, even on repeats.
+// Retain the single-hit cue for ordinary lookups.
 function guideLookup(name, exec, result, content) {
   if ((name !== 'grep' && name !== 'glob') || result.isError || exec?.parent !== undefined ||
       exec?.host !== undefined || exec?.environment !== undefined ||
@@ -94,7 +93,8 @@ export function adaptTool(tool, finalize) {
     },
     ...(finalize && {
       finalizeContent(exec, result) {
-        const content = tool.finalizeContent?.(exec, result) ?? result.content
+        const native = tool.finalizeContent?.(exec, result) ?? result.content
+        const content = tool.name === 'grep' ? logSearchContent(exec, result, native) : native
         const visible = displayPaths(tool.name, exec, { ...result, content })
         if (tool.name === 'pwsh') return guideShell(exec, result, visible)
         if (tool.name === 'edit' || tool.name === 'write') return guideEdit(exec, result, visible)

@@ -33,9 +33,13 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
   await mount(llm)
   const outputs = []
   let leaked = false
+  let instructions
   class Inspector extends llm.LlmAdapter {
     async *stream(request) {
       leaked ||= JSON.stringify(request).includes('SampleOnly123456')
+      // DSH sends the skill catalog in a separate user-role reminder.
+      instructions ??= request.messages.filter(m => m.role === 'system' || m.role === 'user')
+        .flatMap(m => m.content.map(b => b.text)).join('\n')
       const tools = request.messages.filter(m => m.role === 'tool')
       if (tools.length) outputs.push(tools.at(-1).content.map(b => b.text).join('\n'))
       yield* offlineStep(steps[outputs.length], outputs.length + 1, 'done')
@@ -56,6 +60,11 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
     await handle.agent.whenIdle()
     assert.equal(leaked, false, '外部项目技能调用出现虚构敏感值')
     assert.equal(outputs.length, steps.length)
+    for (const clue of ['Skip skills for simple permitted commands', '仅排查权限拒绝',
+      '仅用于静态检查命令', '先用默认 read', 'default `read` first']) {
+      assert.ok(instructions.includes(clue), '首次请求缺少技能选择提示 ' + clue)
+    }
+    console.log('通过：首次模型请求能看到常规命令直接执行、按需检查语法和优先读日志预览的指引。')
     const base = outputs[0].match(/Base directory for this skill: (.+)/)?.[1]
     assert.ok(base && relative(base, dir) === '', '需从 DSH 用户技能目录发现 log-triage')
     for (const [i, output] of outputs.slice(1).entries()) {

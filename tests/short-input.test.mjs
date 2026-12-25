@@ -25,6 +25,15 @@ test('精简后仍保留权限、文件保护、按需补读和故障处理指�
   const prefix = yaml.split('prefix: |\n')[1].split('          - id: agent-instructions')[0]
     .replace(/^ {16}/gm, '')
   assert.ok(prefix.length <= 1200)
+  assert.match(prefix, /Skip skills for simple permitted commands/)
+  assert.match(prefix, /windows-shell-check for syntax checks only/)
+  assert.match(prefix, /\.log diagnosis use default `read` first/)
+  assert.doesNotMatch(prefix, /Check command text via|Search logs with `grep` first/)
+  for (const [skill, marker] of [['win-native-boundaries', '仅排查权限拒绝'],
+    ['windows-shell-check', '常规执行无需加载'], ['log-triage', '先用默认 read']]) {
+    const description = read('skills/' + skill + '/SKILL.md').match(/^description: (.+)$/m)?.[1]
+    assert.ok(description?.includes(marker), skill)
+  }
   for (const required of ['known paths directly', 'only for unknown paths', 'sufficient evidence',
     'native `read`', 'Preserve user edits', 'only in `danger-full-access`', 'Never bypass',
     'Never restore secrets', 'DSH_HYBRID_BIN', 'win-native-boundaries']) assert.ok(prefix.includes(required))

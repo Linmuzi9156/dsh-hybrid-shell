@@ -1,19 +1,34 @@
 // Only accept complete, predictable progress messages. A retry, skipped number,
 // new prefix, suffix, stack frame or any other text breaks the run.
 const numbered = /^\d+: ((?:INFO|\[INFO\]) (?:processing|loading|indexing|building|compiling) (?:module|item|file|record|batch|chunk|row|task)[ _-])(\d{1,12})$/i
-const fraction = /^\d+: ((?:INFO|\[INFO\]) (?:processing|loading|indexing|building|compiling) )(\d{1,12})\/([1-9]\d{0,11})$/i
+const fraction = /^\d+: ((?:INFO|\[INFO\]) (?:processing|loading|indexing|building|compiling|uploading|downloading) (?:items? |files? )?)(\d{1,12})\/([1-9]\d{0,11})( OK)?$/i
 
 function progress(line) {
   const match = numbered.exec(line) ?? fraction.exec(line)
   if (!match) return
-  const [, prefix, digits, total] = match
+  const [, prefix, digits, total, status] = match
   if (total && (Number(digits) === 0 || Number(digits) > Number(total))) return
-  return { prefix, digits, total }
+  return { number: Number(line.slice(0, line.indexOf(':'))), prefix, digits, total, status }
 }
 
 function follows(prev, next) {
-  return next && prev.prefix === next.prefix && prev.total === next.total &&
+  return next && next.number === prev.number + 1 && prev.prefix === next.prefix &&
+    prev.total === next.total && prev.status === next.status &&
     next.digits === String(Number(prev.digits) + 1).padStart(prev.digits.length, '0')
+}
+
+// Both native read and grep use numbered lines. Gaps in either sequence
+// must remain visible, including non-matching lines between grep hits.
+export function progressEnd(lines, start) {
+  let prev = progress(lines[start])
+  let end = start + 1
+  while (prev && end < lines.length) {
+    const next = progress(lines[end])
+    if (!follows(prev, next)) break
+    prev = next
+    end++
+  }
+  return end
 }
 
 // Recognise the three native DSH read footers, including byte-capped windows.
@@ -39,14 +54,7 @@ export function compactLogPreview(text) {
 
   const preview = rows.slice(0, 3)
   for (let i = 0; i < lines.length;) {
-    let prev = progress(lines[i])
-    let end = i + 1
-    while (prev && end < lines.length) {
-      const next = progress(lines[end])
-      if (!follows(prev, next)) break
-      prev = next
-      end++
-    }
+    const end = progressEnd(lines, i)
     if (end - i >= 10) {
       preview.push(lines[i], lines[i + 1],
         `(Preview omitted progress lines ${i + 3}-${end - 2}. Use read with offset and limit for the original lines.)`,

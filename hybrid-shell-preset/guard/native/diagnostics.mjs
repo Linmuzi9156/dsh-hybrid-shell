@@ -34,6 +34,12 @@ function classify(line) {
   if (pos >= 0) return { pos, rank: 0, warn: true }
 }
 
+// An exact visible message, ignoring only its leading timestamp. Reuse
+// the read classifier so a zero-error counter never becomes a fault.
+export function diagnosticKey(line) {
+  if (classify(line)) return line.replace(timestamp, '')
+}
+
 function excerpt(line, pos) {
   const start = Math.max(0, Math.min(pos - 140, line.length - 400))
   const end = Math.min(line.length, start + 400)

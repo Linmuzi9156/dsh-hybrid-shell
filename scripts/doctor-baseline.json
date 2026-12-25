@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0-rc.4",
+  "version": "0.3.0-rc.5",
   "official": {
     "persona": "b89a6dd243ac53f0996dcd7f",
     "agent-instructions": "6ffed27702cb03a7ecf3a445",
@@ -26,7 +26,7 @@
     "tool-plugin-market": "d1b8cab9c10fc8ae62d618b4"
   },
   "custom": {
-    "persona": "e054ff3e5d532eac29ae22a5",
+    "persona": "4203d8d061291b6995748802",
     "tool-bash": "7fbeb6a068d8c2f2ef53df9b",
     "tool-pwsh": "7446227a69234cd8b7d16851",
     "tool-fs": "d662a7ec1d51788382da2ea2",
