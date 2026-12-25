@@ -9,8 +9,8 @@
 #
 # The bash side is deliberately unconfined (`dsh-bash-sandbox` on Windows applies
 # the ACL restricted-token runner, which MSYS2's named-pipe based fork/pipes do
-# not survive reliably). The pwsh side keeps `dsh-pwsh-sandbox`, so all PowerShell
-# commands retain the session sandbox and its approval flow.
+# not survive reliably). The pwsh adapter inherits `dsh-pwsh-sandbox` and
+# normalizes read-only console text without changing approvals or confinement.
 - insert:
     - id: preset-hybrid
       name: '@deepseek-ai/dsh-agent-preset'
@@ -56,7 +56,7 @@
               shell: true
             config:
               - id: pwsh-exec
-                name: '@deepseek-ai/dsh-pwsh-sandbox'
+                name: '@local/dsh-hybrid-shell/pwsh-executor'
               - id: tool-pwsh
                 name: '@local/dsh-hybrid-shell/tools'
                 config:

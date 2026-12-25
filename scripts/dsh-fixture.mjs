@@ -22,7 +22,7 @@ export function copyAdapterPackage(bundle, target) {
   for (const name of ['package.json', 'cordis.patch.yml']) copyFileSync(join(bundle, name), join(target, name))
 }
 
-export async function withPreset({ project, bundle, benchmark = false, skillHome, jobs = false }, exercise) {
+export async function withPreset({ project, bundle, benchmark = false, skillHome, jobs = false, pwshPath }, exercise) {
   const entry = join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json')
   const fromApp = createRequire(entry)
   const load = name => import(pathToFileURL(fromApp.resolve('@deepseek-ai/' + name)).href)
@@ -44,6 +44,11 @@ export async function withPreset({ project, bundle, benchmark = false, skillHome
   if (jobs) rows.push('tool-jobs')
   if (benchmark || skillHome) rows.push('skill-filesystem', 'tool-skill')
   preset.plugins = preset.plugins.filter(row => rows.includes(row.id))
+  if (pwshPath) {
+    const shell = preset.plugins.find(row => row.id === 'shell-pwsh').config.find(row => row.id === 'pwsh-exec')
+    assert.equal(shell.name, '@local/dsh-hybrid-shell/pwsh-executor')
+    shell.config = { ...shell.config, pwshPath }
+  }
   const { Context } = await load('cordis')
   const ctx = new Context()
   const mount = (mod, config) => ctx.plugin(mod.default ?? mod, config).await()

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { bashCaller } from './bash-executor.js'
+import { withPwshCaller } from './pwsh-executor.js'
 import { hostCapabilities, toolPlugin } from './host-compat.js'
 import { displayPaths, translateArguments } from './paths.js'
 
@@ -88,6 +89,7 @@ export function adaptTool(tool, finalize) {
     execute(args, exec) {
       const input = translateArguments(tool.name, args, exec)
       const run = () => tool.execute(input, exec)
+      if (tool.name === 'pwsh') return withPwshCaller(exec, run)
       return tool.name === 'bash' ? bashCaller.run(exec.agent?.session, run) : run()
     },
     ...(finalize && {

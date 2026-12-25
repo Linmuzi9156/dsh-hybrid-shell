@@ -9,6 +9,7 @@ import { staticGitBash } from '../hybrid-shell-preset/guard/git-bash.js'
 import { root, snapshot } from './snapshot.mjs'
 import { cleanScratch } from './check-scratch.mjs'
 import { locateDesktop } from './doctor.mjs'
+import { trustedPwsh, windowsPath } from './doctor-pwsh.mjs'
 
 const args = process.argv.slice(2)
 if (args[0] === '--workspace') {
@@ -50,6 +51,12 @@ try {
   const paths = [dirname(node), join(windows, 'System32'),
     windows, join(windows, 'System32/WindowsPowerShell/v1.0')]
   if (git) paths.push(join(git.root, 'cmd'), join(git.root, 'bin'))
+  // Without the Store alias this isolated PATH can silently select Windows
+  // PowerShell 5.1 instead of the desktop's PowerShell 7.
+  const store = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Microsoft/WindowsApps/pwsh.exe')
+  if (trustedPwsh(store) && windowsPath().split(';').some(p => !relative(p, dirname(store)))) {
+    paths.push(dirname(store))
+  }
   Object.assign(env, {
     HOME: user, USERPROFILE: user, APPDATA: user, DSH_HOME: join(cwd, 'hybrid-shell-preset'),
     TEMP: temp, TMP: temp, TMPDIR: temp, PATH: paths.join(delimiter),

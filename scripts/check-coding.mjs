@@ -7,7 +7,7 @@ import { withPreset } from './dsh-fixture.mjs'
 import { checkLog } from './check-log.mjs'
 import { checkPrivacy } from './check-privacy.mjs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkInstalledLog } from './check-installed-log.mjs'
 import { checkInstalledNavigation } from './check-installed-navigation.mjs'
@@ -201,6 +201,19 @@ async function checkBackground({ ctx, load, mount, preset }) {
     const { results: [denied] } = await run('restricted')
     assert.equal(denied.result.error?.info?.code, 'SHELL_PERMISSION_DENIED')
     console.log('通过：完全访问时后台 Git Bash 任务正常完成，改为只读后不能启动新任务。')
+    const { results: [{ result: pwsh }] } = await ctx.tools.execute({
+      agent, signal: AbortSignal.timeout(20000),
+      calls: [{ id: 'pwsh-readonly', name: 'pwsh', arguments: JSON.stringify({
+        command: "Write-Output '后台中文-63'", description: 'Read-only output check', run_in_background: true,
+      }) }],
+    })
+    assert.equal(pwsh.value?.kind, 'background')
+    const done = await ctx.jobs.wait(pwsh.value.jobId, 18000, agent.id)
+    assert.equal(done.status, 'completed')
+    assert.equal(done.exitCode, 0)
+    const output = ctx.jobs.readAt(pwsh.value.jobId, 0, agent.id)
+    assert.equal(output.chunks.map(row => row.text).join('').trim(), '后台中文-63')
+    console.log('通过：只读 PowerShell 后台任务中文完整，仅返回用户命令输出。')
   } finally {
     await handle.dispose()
   }
@@ -249,9 +262,44 @@ async function exerciseShell(call, setMode) {
   assert.equal(git.sandbox.mode, 'read-only')
   assert.equal(git.exitCode, 0, git.stderr.text)
   assert.match(git.stdout.text, /git version/)
+  assert.equal(git.stderr.text, '')
+  await checkReadOnlyText(run)
   setMode('workspace-write')
   await run('bash', 'echo test', 'SHELL_PERMISSION_DENIED')
   console.log('通过：只读和只能改项目文件时均禁止 Bash，只读 PowerShell 可查看 Git 版本。')
+}
+
+async function checkReadOnlyText(run) {
+  const sample = '练习 [中文] 42.txt'
+  writeFileSync(sample, '中文文件-42\n', { flag: 'wx' })
+  const plain = await run('pwsh', "Write-Output '一'; Get-Content -LiteralPath '" + sample + "' -Encoding UTF8")
+  assert.equal(plain.sandbox.mode, 'read-only')
+  assert.equal(plain.exitCode, 0)
+  assert.equal(plain.stdout.text.trim().replaceAll('\r\n', '\n'), '一\n中文文件-42')
+  assert.equal(plain.stderr.text, '')
+  const node = process.env.DSH_CHECK_NODE.replaceAll("'", "''")
+  const mixed = await run('pwsh', `& '${node}' -e "console.log('中文脚本-52')"; Write-Output '中文终端-53'`)
+  assert.equal(mixed.exitCode, 0)
+  assert.equal(mixed.stdout.text.trim().replaceAll('\r\n', '\n'), '中文脚本-52\n中文终端-53')
+  assert.equal(mixed.stderr.text, '')
+  const error = await run('pwsh', "Write-Error '中文错误-43'; exit 9")
+  assert.equal(error.exitCode, 9)
+  assert.ok(error.stderr.text.includes('中文错误-43'))
+  assert.doesNotMatch(error.stderr.text, /InvalidOperation|\uFFFD/)
+  const denied = await run('pwsh', "Set-Content -LiteralPath '" + sample + "' -Value 'unexpected' -ErrorAction Stop")
+  assert.equal(denied.sandbox.mode, 'read-only')
+  assert.notEqual(denied.exitCode, 0)
+  assert.equal(readFileSync(sample, 'utf8'), '中文文件-42\n')
+  const large = await run('pwsh', "Write-Output ('中文' * 18000)")
+  assert.equal(large.exitCode, 0)
+  assert.ok(large.stdout.truncated)
+  assert.ok(large.stdout.text.trim().endsWith('中文中文'))
+  assert.doesNotMatch(large.stdout.text, /DSH-CP:|\uFFFD/)
+  const spill = realpathSync.native(large.stdout.spillPath)
+  assert.equal(dirname(dirname(spill)), realpathSync.native(tmpdir()))
+  assert.match(basename(dirname(spill)), /^dsh-subprocess-/)
+  assert.equal(readFileSync(spill, 'utf8').trimEnd(), '中文'.repeat(18000))
+  console.log('通过：只读单字、中文路径、Node.js 与 PowerShell 分行回显、错误输出正常，长输出保留完整 UTF-8 文件，写入被拒且样本未改。')
 }
 
 async function createSession(ctx, project, splitStore) {

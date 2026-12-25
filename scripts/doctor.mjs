@@ -1,11 +1,12 @@
-// Read-only diagnostics for the Windows desktop install. Do not start the
-// selected shells, load the user's plugins, change PATH or repair links.
+// Installation checks never boot the user's desktop profile. The PowerShell
+// round trip uses an ordinary isolated copy and can be skipped with --static.
 import { execFileSync } from 'node:child_process'
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkLinks } from './doctor-links.mjs'
+import { probePwsh } from './doctor-pwsh.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const bundle = join(root, 'hybrid-shell-preset')
@@ -79,7 +80,7 @@ export function locateDesktop() {
   return locations.filter(Boolean).map(dir => join(dir, desktopName)).find(isFile)
 }
 
-function inspect(exe, home) {
+function inspect(exe, home, probe) {
   const title = 'DSH 桌面版'
   if (!exe || basename(exe).toLowerCase() !== desktopName.toLowerCase() || !isFile(exe) ||
       !isFile(join(dirname(exe), 'resources/app.asar'))) {
@@ -89,7 +90,8 @@ function inspect(exe, home) {
   }
   try {
     const helper = join(root, 'scripts/doctor-desktop.mjs')
-    const output = execFileSync(exe, ['--expose-internals', helper, '--inspect-desktop', home, bundle], {
+    const flags = probe ? ['--select-pwsh'] : []
+    const output = execFileSync(exe, ['--expose-internals', helper, '--inspect-desktop', home, bundle, ...flags], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' },
       encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -107,32 +109,48 @@ export function summarize(checks) {
 }
 
 function main(args) {
-  const paths = args.filter(arg => arg !== '--json')
+  const paths = args.filter(arg => arg !== '--json' && arg !== '--static')
   if (args.includes('--help') || paths.length > 1 || paths.some(arg => arg.startsWith('-'))) {
-    console.log('用法  node scripts/doctor.mjs ["DeepSeek Harness.exe 的完整路径"] [--json]')
+    console.log('用法  node scripts/doctor.mjs ["DeepSeek Harness.exe 的完整路径"] [--json] [--static]')
     return args.includes('--help') ? 0 : 1
   }
   const exe = paths.length ? resolve(paths[0]) : locateDesktop()
   const home = resolve(process.env.DSH_HOME || join(homedir(), '.dsh'))
-  const desktop = inspect(exe, home)
+  const probe = process.platform === 'win32' && !args.includes('--static')
+  const desktop = inspect(exe, home, probe)
   // The old benchmark still launches bare bash. Only the v1.6 desktop
   // executor resolves a Git installation independently of PATH.
-  const [legacy, pwsh] = checkShells(process.env)
+  const [legacy, candidate] = checkShells(process.env)
   const bash = desktop.find(row => row.id === 'bash') ?? legacy
-  const checks = [...checkLinks({ bundle, home }), bash, pwsh, ...desktop.filter(row => row.id !== 'bash')]
+  const pwsh = desktop.find(row => row.id === 'pwsh') ?? candidate
+  const checks = [...checkLinks({ bundle, home }), bash, pwsh,
+    ...desktop.filter(row => !['bash', 'pwsh'].includes(row.id))]
+  if (probe) {
+    const ready = ['plugin', 'profile', 'guards', 'windows-compat', 'pwsh'].every(id =>
+      checks.some(item => item.id === id && item.status === 'ok'))
+    if (ready && pwsh.program) {
+      if (!args.includes('--json')) console.log('正在独立临时项目中实测 PowerShell 版本与中文输出…')
+      checks.push(...probePwsh(exe, bundle, pwsh.program))
+    } else {
+      checks.push({ id: 'pwsh-runtime', status: 'warn', title: 'PowerShell 运行检查',
+        detail: '运行条件未核实，已跳过。候选路径不能证明实际版本和编码。',
+        fix: '请先核对插件入口、沙箱、工具兼容性和 PowerShell 安装。' })
+    }
+  }
   const summary = summarize(checks)
   if (args.includes('--json')) {
     console.log(JSON.stringify({ home, exe, summary, checks }, null, 2))
     return summary.exitCode
   }
-  console.log('\nDSH 安装与升级体检（只读）')
+  console.log('\nDSH 安装与升级体检')
   console.log(`通过 ${summary.passed} 项　需核对 ${summary.warnings} 项　异常 ${summary.errors} 项\n`)
   const labels = { ok: '通过', warn: '核对', error: '异常' }
   for (const item of checks) {
     console.log(`[${labels[item.status]}] ${item.title}　${item.detail}`)
     if (item.fix) console.log(`       建议　${item.fix}\n`)
   }
-  console.log('\n本次只检查安装与配置，未修改任何设置。终端和已启动的 DSH 可能使用不同的 PATH。')
+  console.log(probe ? '\n实测使用独立副本，不修改原项目或会话。已运行的 DSH 可能使用不同的 PATH。' :
+    '\n本次仅检查配置和候选路径，未实测 PowerShell 版本和编码。')
   console.log('若某个项目无法启动受限 PowerShell，可将该项目文件夹拖到 DSH目录检测.cmd 单独检查。')
   if (summary.errors) console.log('请先处理标为“异常”的项目。保留原文件和旧链接目标，修复后再体检。')
   else if (summary.warnings) console.log('请先核对上面标出的变化。软件升级后建议再运行离线实测。')

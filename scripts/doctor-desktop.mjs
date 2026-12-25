@@ -5,16 +5,20 @@ import { createRequire } from 'node:module'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { comparePresets } from './doctor-presets.mjs'
+import { trustedPwsh, windowsPath } from './doctor-pwsh.mjs'
 const { verifyLocalSkills } = await import('../hybrid-shell-preset/guard/skill-sync.js').catch(() => ({}))
 const { staticGitBash } = await import('../hybrid-shell-preset/guard/git-bash.js').catch(() => ({}))
 const { hostCapabilities, toolPlugin } = await import('../hybrid-shell-preset/guard/host-compat.js').catch(() => ({}))
+const { supportsOutput } = await import('../hybrid-shell-preset/guard/pwsh-executor.js').catch(() => ({}))
 
 const adapter = '@local/dsh-hybrid-shell/tools'
 const executor = '@local/dsh-hybrid-shell/bash-executor'
+const powershell = '@local/dsh-hybrid-shell/pwsh-executor'
 function provides(row, id) {
   if (!row || row.disabled) return false
   return row.name === '@deepseek-ai/dsh-' + id ||
     (id === 'bash-local' && row.name === executor) ||
+    (id === 'pwsh-sandbox' && row.name === powershell) ||
     (row.name === adapter && row.config?.component === id && id.startsWith('tool-'))
 }
 
@@ -29,13 +33,31 @@ export function checkBashInstall(configured, options = {}) {
     detail: `从${labels[found.source]}找到 ${found.path}。文件布局正常，首次获准使用时再验证程序。` }
 }
 
-async function checkAdapters(rows, profile, app) {
+function pwshChoice(row, local) {
+  const item = { id: 'pwsh', title: 'PowerShell 程序' }
+  const configured = row?.config?.pwshPath
+  try {
+    if (configured !== undefined && typeof configured !== 'string') throw new Error()
+    const env = { ...process.env, PATH: configured ? '' : windowsPath() }
+    const program = local.resolvePwshPath(configured, env)
+    if (trustedPwsh(program)) {
+      return { ...item, status: 'ok', program,
+        detail: (configured ? '按桌面配置选择 ' : '按 Windows 已登记的路径选择 ') + program }
+    }
+  } catch { /* never print arbitrary settings or run a second candidate */ }
+  return { ...item, status: 'warn', detail: '无法确认 PowerShell 安装来源，未执行候选程序。',
+    fix: '请核对 pwshPath、系统 PATH 或官方安装。体检仅启动标准安装、已核实的商店别名或系统自带版本。' }
+}
+
+async function checkAdapters(rows, profile, app, probe) {
   const plugins = rows.find(row => row.id === 'preset-hybrid')?.config?.plugins ?? []
   const shells = id => plugins.find(row => row.id === 'shell-' + id)?.config ?? []
   const bash = shells('bash').find(row => row.id === 'bash-exec')
+  const pwsh = shells('pwsh').find(row => row.id === 'pwsh-exec')
   const item = { id: 'windows-compat', title: 'Windows 工具兼容性' }
   const problems = []
   if (bash?.name !== executor || bash.disabled) problems.push('Git Bash 绝对路径执行器未启用')
+  if (pwsh?.name !== powershell || pwsh.disabled) problems.push('只读 PowerShell 中文适配未启用')
   const entries = [...plugins, ...shells('bash'), ...shells('pwsh')]
   const ids = ['tool-bash', 'tool-pwsh', 'tool-fs', 'tool-fs-search']
   for (const id of ids) {
@@ -44,18 +66,23 @@ async function checkAdapters(rows, profile, app) {
   }
   const load = id => import(pathToFileURL(app.resolve('@deepseek-ai/dsh-' + id)).href)
   const local = createRequire(join(profile, 'package.json'))
-  let caps
+  let caps, choice
   try {
     local.resolve(adapter)
     local.resolve(executor)
+    local.resolve(powershell)
     caps = hostCapabilities(await load('bash-local'), await load('tools'))
+    const ps = await load('pwsh-sandbox')
+    caps.pwshOutput = !!supportsOutput?.(ps.SandboxPwshExecutor ?? ps.default, await load('subprocess-local/output'))
+    if (!caps.pwshOutput) problems.push('只读 PowerShell 输出接口不可用')
+    if (probe && pwsh?.name === powershell && !pwsh.disabled) choice = pwshChoice(pwsh, await load('pwsh-local'))
     if (!caps.argv) problems.push('缺少安全指定程序的接口，Bash 将停用')
     if (!caps.finalize) problems.push('缺少最终显示接口，结果将保留 Windows 路径')
     for (const id of ids) {
       if (!toolPlugin(await load(id))) problems.push(id + ' 的接口已变化，请复查')
     }
   } catch { problems.push('无法确认插件入口或 DSH 原生接口') }
-  return [checkBashInstall(bash?.config?.bashPath), { ...item,
+  return [checkBashInstall(bash?.config?.bashPath), ...(choice ? [choice] : []), { ...item,
     status: problems.length ? 'warn' : 'ok', capabilities: caps,
     detail: problems.length ? problems.join('。') : '已确认绝对路径执行、工具注册和结果显示接口。远程路径保持原样。',
     ...(problems.length && { fix: '保留当前权限，检查插件版本并运行离线实测。' }),
@@ -168,7 +195,7 @@ export function checkSettings(rows, bundle, resolveModule) {
   return results
 }
 
-async function inspect(home, bundle) {
+async function inspect(home, bundle, probe) {
   const entry = join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json')
   const app = createRequire(entry)
   const boot = await import(pathToFileURL(app.resolve('@deepseek-ai/dsh-app-boot')).href)
@@ -225,7 +252,7 @@ async function inspect(home, bundle) {
         runtime.fix = '检查 DSH 安装版本，运行带 --installed 的离线实测。'
       }
     }
-    results.push(...settings, checkLocalSkills(rows, bundle), ...await checkAdapters(rows, profile, app))
+    results.push(...settings, checkLocalSkills(rows, bundle), ...await checkAdapters(rows, profile, app, probe))
   } catch {
     results.push({ id: 'settings', status: 'error', title: '桌面配置', detail: `${location} 无法读取或不兼容，无法确认保护开关。`,
       fix: '核对上面标出的配置或插件包，确认文件完整且版本兼容。' })
@@ -234,6 +261,6 @@ async function inspect(home, bundle) {
 }
 
 if (process.versions.electron && process.argv[2] === '--inspect-desktop') {
-  const results = await inspect(process.argv[3], process.argv[4])
+  const results = await inspect(process.argv[3], process.argv[4], process.argv[5] === '--select-pwsh')
   process.stdout.write(JSON.stringify(results))
 }
