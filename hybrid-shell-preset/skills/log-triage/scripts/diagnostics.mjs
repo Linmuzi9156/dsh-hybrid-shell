@@ -4,14 +4,23 @@ import { stripVTControlCharacters } from 'node:util'
 // Ignore only the zero-count fragment. A real failure or a warning can appear
 // later on the same line. Blank it in place to keep offsets into the original.
 const zeroBefore = /\b(?:(?<![.\d])0+|no|zero)\s+(?:(?:tests?|fatal|critical)\s+)?(?:errors?|warnings?|warns?|failed|failures?|failing|exceptions?)(?:\(s\)|\b)(?:\s+(?:or|and)\s+(?:errors?|warnings?|failures?))?/gi
-const zeroAfter = /\b(?:errors?|warnings?|warns?|failed|failures?|exceptions?)(?:\s+count)?\s*[:=]\s*0+\b(?!\.\d)/gi
-const cnZero = /(?:(?<![\d.])0+(?:\s*[个条项次])?|没有|无)\s*(?:错误|报错|警告|失败|异常)(?:[和或及、](?:错误|报错|警告|失败|异常))?|(?:错误|报错|警告|失败|异常)(?:数|次数|数量)?\s*[:：=为]\s*0+(?![\w.])/gu
+// In compiler output, 0:57 and 0(57) identify a source and a line.
+// Do not consume the severity as a zero count, even with spaces or a wide colon.
+const zeroAfter = /\b(?:errors?|warnings?|warns?|failed|failures?|exceptions?)(?:\s+count)?\s*[:：=]\s*0+\b(?!\.\d|\s*[:：(（]\s*\d)/gi
+const cnBefore = /(?:(?<![\d.])0+(?:\s*[个条项次])?|没有|无)\s*(?:错误|报错|警告|失败|异常)(?:[和或及、](?:错误|报错|警告|失败|异常))?/gu
+const cnAfter = /(?:错误|报错|警告|失败|异常)(?:数|次数|数量)?(?:\s*[:：=为]\s*|\s+)0+(?!\w|\.\d|\s*[:：(（]\s*\d)/gu
+const cnClear = /未(?:发现|检测到)(?:任何)?\s*(?:错误|报错|警告|失败|异常)(?:[和或及、](?:错误|报错|警告|失败|异常))?(?=$|[\s，。；！,;.!])/gu
 const blank = value => ' '.repeat(value.length)
+// A worker number can immediately precede "ERROR: 0:57". Both the
+// preceding and following zero must leave this diagnostic intact.
+function blankBefore(value, offset, line) {
+  return /^\s*[:：]\s*\d+\s*[:：(（]\s*\d/.test(line.slice(offset + value.length)) ? value : blank(value)
+}
 const fatal = /\b(?:fatal|critical|panic)\b|致命/i
 const cause = /\b(?:caused by|root cause|enoent|eacces|eperm|eaddrinuse|econnrefused|etimedout|enospc|eexist|[a-z]\w*(?:error|exception))\b|根本原因/i
 const error = /\b(?:errors?|err|exception|fail(?:ed|ure|ures|ing)?|traceback)\b|错误|报错|异常|失败/i
 const warning = /\bwarn(?:ing)?s?\b|警告/i
-const location = /(?:\.[a-z0-9]{1,8}:\d+|\.[a-z0-9]{1,8}\(\d+,\d+\)|\b(?:TS|CS|MSB|LNK|C)\d{3,6}\b)/i
+const location = /(?:\.[a-z0-9]{1,8}:\d+|\.[a-z0-9]{1,8}\(\d+,\d+\)|\b(?:TS|CS|MSB|LNK|C)\d{3,6}\b|(?:\b(?:error|warn(?:ing)?)\b|错误|警告)\s*[:：]\s*\d+\s*[:：(（]\s*\d+)/i
 const retry = /\bretr(?:y(?:ing)?|ies)\b|重试/i
 const timestamp = /^\s*\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\]?\s+/
 const pythonFrame = /^\s*File ".*", line \d+/
@@ -19,8 +28,10 @@ const stackFrame = /^\s*at\s+\S.*:\d+(?::\d+)?\)?\s*$/
 
 function classify(line) {
   // Midnight / on-the-minute timestamps often end in "00 ERROR".
-  const text = line.replace(timestamp, blank).replace(zeroBefore, blank)
-    .replace(zeroAfter, blank).replace(cnZero, blank)
+  // Handle label-first totals before "0 warnings" can consume the middle
+  // of adjacent counters such as "errors: 0 warnings: 0".
+  const text = line.replace(timestamp, blank).replace(zeroAfter, blank).replace(cnAfter, blank)
+    .replace(zeroBefore, blankBefore).replace(cnBefore, blankBefore).replace(cnClear, blank)
   const severe = text.search(fatal)
   const specific = text.search(cause)
   const problem = text.search(error)

@@ -148,3 +148,12 @@ test('不同堆栈保留对应报错，零错误计数与不完整进度不当�
     assert.equal(show(input), input.content)
   }
 })
+
+test('grep 不忽略 0 开头的源码位置，相同问题可合并，零计数和其他位置保留', () => {
+  const failure = 'ERROR: 0:57: variable does not exist'
+  const input = result([row(1, failure), row(2, 'errors: 0'), row(3, failure),
+    row(4, 'ERROR: 0:58: variable does not exist'), row(5, failure)])
+  const text = textOf(show(input))
+  assert.match(text, /Line 1: ERROR: 0:57: .*共 3 次，末次第 5 行/)
+  assert.ok(text.includes('Line 2: errors: 0') && text.includes('Line 4: ERROR: 0:58:'))
+})

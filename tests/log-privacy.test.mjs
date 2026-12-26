@@ -204,3 +204,77 @@ test('认证方案后换行和赋值续行时，原生读取与搜索都保护�
     assert.deepEqual((await call({ matches: [match(2, 'MockPrivate')] })).value.matches, [match(2, hidden)])
   }
 })
+
+test('认证字段、方案和值分行时，默认读、指定行和搜索逐行保护且保留下一条诊断', async () => {
+  const header = 'Authorization'
+  for (const [file, label, scheme] of [
+    [path, 'Authorization:', 'Bearer'],
+    ['api.log', 'Proxy-Authorization:', '\tBasic  '],
+    ['api.log.4.txt', 'X-Auth-Token:', 'Token'],
+    ['api.log.1', header + ':\u3000', 'Bearer\u00a0'],
+    ['headers.log', header + '\u00a0:\u00a0', '\u3000Bearer\u3000\\'],
+    ['stream.jsonl', '  "authorization":', '   \x1b[32mBe\u200bArEr\x1b[0m'],
+    ['events.ndjson.2', 'token=', 'Bearer \\'],
+  ]) {
+    const rows = [label, '', scheme, '\t', '  MockPrivate', 'ERROR file.js:7']
+    const { call } = fixture({ [file]: [...rows.join('\r\n')] })
+    const first = (await call(read(rows, 1, file))).value
+    assert.equal(first.lines.length, rows.length)
+    assert.equal(first.lines[4].text, hidden, file)
+    assert.equal(first.lines[5].text, rows[5])
+    assert.deepEqual((await call(read([rows[4]], 5, file))).value, read([hidden], 5, file))
+    const hits = { matches: [match(5, rows[4], file), match(6, rows[5], file)] }
+    assert.deepEqual((await call(hits)).value.matches, [match(5, hidden, file), hits.matches[1]])
+  }
+})
+
+test('换行后的认证方案后有跨行引号，末尾引号后的错误信息仍可见', async () => {
+  const rows = ['Authorization:', '  Bearer "MockPrivate', 'MockPrivate', 'MockPrivate" code=401', 'WARN timeout']
+  const { call } = fixture({ [path]: [rows.join('\n')] })
+  for (const start of [1, 2, 3, 4]) {
+    const data = (await call(read(rows.slice(start - 1), start))).value
+    assert.ok(!JSON.stringify(data).includes('MockPrivate'))
+    assert.ok(data.lines.at(-2).text.endsWith('code=401'))
+    assert.equal(data.lines.at(-1).text, 'WARN timeout')
+  }
+})
+
+test('普通路径、已结束的认证头、非日志和其他预设不吞掉下一行', async () => {
+  const rows = ['cache C:\\', 'ERROR a.js:3', 'Authorization: Bearer MockPrivate', 'WARN b.js:4',
+    'Authorization:', 'Bearer MockPrivate', 'FATAL c.js:5']
+  const { call } = fixture()
+  const data = (await call(read(rows))).value
+  assert.ok(!JSON.stringify(data).includes('MockPrivate'))
+  for (const i of [0, 1, 3, 6]) assert.equal(data.lines[i].text, rows[i])
+  for (const mode of ['standard', 'cordis']) {
+    const raw = read(['Authorization:', 'Bearer', 'MockPrivate'])
+    assert.equal((await fixture({}, { preset: mode }).call(raw)).value, raw)
+  }
+  const code = read(rows, 1, 'example.ts')
+  assert.equal((await call(code)).value, code)
+})
+
+test('其他已支持字段沿用方案识别，续行值恰好与认证方案同名也只遮一行', async () => {
+  const { call } = fixture()
+  for (const label of ['secret=', 'access_token=', 'api_key=', '密钥：']) {
+    const rows = [label + 'Bearer MockPrivate code=418', label, 'Basic', 'Token', 'ERROR line.js:8']
+    const data = (await call(read(rows))).value
+    assert.ok(!JSON.stringify(data).includes('MockPrivate'))
+    assert.ok(data.lines[0].text.endsWith('code=418'))
+    assert.equal(data.lines[3].text, hidden)
+    assert.equal(data.lines[4].text, rows[4])
+  }
+})
+
+test('认证字段在截断位置后，搜索和补读只返回获准的行且重建跨页状态', async () => {
+  const rows = ['INFO ' + 'x'.repeat(2300) + ' Authorization:', 'Bearer', 'MockPrivate', 'FATAL next.js:17']
+  const [first] = rows
+  const suffix = '... (line truncated to 2000 chars)'
+  const { call } = fixture({ [path]: [first, '\r', '\nBe', 'arer\r\nMock', 'Private\r\n', rows[3]] })
+  const page = await call(read([first.slice(0, 2000) + suffix, rows[1], rows[2]]))
+  assert.deepEqual(page.value, read([hidden + suffix, hidden, hidden]))
+  const partial = await call(read(rows.slice(2), 3))
+  assert.deepEqual(partial.value, read([hidden, rows[3]], 3))
+  const hits = await call({ matches: [match(3, rows[2]), match(4, rows[3])] })
+  assert.deepEqual(hits.value.matches, [match(3, hidden), match(4, rows[3])])
+})

@@ -141,3 +141,19 @@ test('只有简单的文本命令使用控制台优先策略', () => {
   }
   assert.equal(withPwshCaller(local, () => 42), 42)
 })
+
+test('常见内容别名和纯文本筛选适配只读控制台，有原生子进程或复杂脚本时保留 UTF-8 判断', () => {
+  for (const command of ['gc -LiteralPath one.txt -Encoding UTF8', 'CAT one.txt', 'type one.txt',
+    'Get-Content one.txt | Where-Object { $_ }', 'gc one.txt | where {$_} | Select-Object -First 1',
+    "cat one.txt | ? { $_ -ne '' }", "Get-Content one.txt | Where-Object { $_ -match '一' }",
+    'Get-Content one.txt | Where-Object Length -gt 0']) {
+    assert.equal(onlyConsoleText(command), true, command)
+  }
+  for (const command of ['cat.exe one.txt', 'gc one.txt | node formatter.mjs',
+    'cat one.txt | where.exe text', 'cat one.txt | ? { $_; git status }',
+    'gc one.txt | Where-Object { node other.js }', 'gc one.txt | where { $_ -match $(node b) }',
+    'gc one.txt | where { $_ } ; python a.py', 'type one.txt | & $program',
+    'cat one.txt | Where-Object { $_ -eq "$(node b)" }']) {
+    assert.equal(onlyConsoleText(command), false, command)
+  }
+})

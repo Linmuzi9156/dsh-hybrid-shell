@@ -19,10 +19,11 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
   const file = 'external.log'
   const body = Array(40).fill('ERROR retry ETIMEDOUT token=SampleOnly123456')
   body.splice(20, 0, 'FATAL src/report.js:37 ENOENT password="SampleOnly123456"')
-  body.push('0 errors, 0 warnings')
+  body.push('0 errors, 0 warnings', 'Authorization:', 'Bearer', 'SampleOnly123456',
+    'ERROR: 0:57: variable does not exist')
   const text = body.join('\n')
   writeFileSync(file, text, { flag: 'wx' })
-  const options = ['', '--find ENOENT', '--lines 20 22', '--preview']
+  const options = ['', '--find ENOENT', '--lines 20 46', '--preview']
   const steps = [{ name: 'skill', args: { name: 'log-triage' } }, ...options.map(option => ({
     name: 'pwsh', args: {
       command: ('& ' + quote(node) + ' ' + quote(join(dir, 'scripts/log.mjs')) + ' external.log ' + option).trim(),
@@ -72,6 +73,8 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
         '请核对技能读取模式 ' + (options[i] || '默认') + '、Node 路径或沙箱权限')
     }
     assert.ok(outputs[1].includes('共 40 次，末次第 41 行') && outputs[1].includes('警告 0 行'))
+    assert.match(outputs[1], /46: ERROR: 0:57: variable does not exist/)
+    for (const text of outputs.slice(3)) assert.match(text, /45: 【已隐藏】\r?\n46: ERROR: 0:57:/)
     assert.ok(outputs[2].includes('命中 1 行') && outputs[3].includes('22: ERROR retry'))
     assert.equal(readFileSync(file, 'utf8'), text)
     console.log('通过：项目外的 DSH 从用户技能目录加载 log-triage。受限 PowerShell 使用' +

@@ -7,6 +7,9 @@ import { offlineStep } from './dsh-fixture.mjs'
 const file = 'privacy.log'
 const page = 'privacy-page.log'
 const upload = 'deploy.log.1'
+const split = 'headers.log'
+const compiler = 'shader.log'
+const rotated = 'progress.log.2'
 const progress = Array.from({ length: 1200 }, (_, i) => {
   const n = i + 1
   if (n === 170) return 'INFO build finished: 0 errors, 0 warnings'
@@ -39,6 +42,11 @@ const log = [
 const files = {
   [file]: log,
   [upload]: progress.join('\n') + '\n',
+  [split]: ['Authorization:', 'Bearer', 'AUTHROW_MockHiddenAuth', 'ERROR status 401'].join('\r\n'),
+  [compiler]: ['WARN retry', 'WARN retry', 'ERROR: 0:57: variable does not exist',
+    '0 errors, 0 warnings', 'INFO token=MockHiddenKey'].join('\n'),
+  [rotated]: ['INFO token=MockHiddenKey', ...Array.from({ length: 1200 },
+    (_, i) => 'INFO uploading item ' + (i + 1) + '/1200 OK')].join('\n'),
   [page]: [
     ...Array(251).fill('SCANROW token=MockHiddenBulk'),
     ...Array(1748).fill('idle'),
@@ -72,6 +80,11 @@ const steps = [
   { name: 'read', args: { file_path: 'scan.ndjson' } },
   { name: 'read', args: { file_path: 'scan.log.txt', offset: 2, limit: 1 } },
   grep('CHECK_JSON_ENOENT|CHECK_STREAM_EIO|CHECK_WRAP_', 'scan.*'),
+  read({ file_path: split, offset: 3, limit: 1 }),
+  grep('AUTHROW_', split),
+  read({ file_path: split }),
+  read({ file_path: compiler }),
+  read({ file_path: rotated }),
   { name: 'grep', args: { pattern: 'ERROR|FATAL', path: upload } },
   { name: 'read', args: { file_path: upload } },
   { name: 'read', args: { file_path: upload, offset: 621, limit: 24 } },
@@ -147,7 +160,7 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
   assert.ok(original[9].includes('250 of 251 matches'))
 
   const [key, hits, range, pending, summary, exact, mixed, first, tail, bulk, json, stream, wrap, extra,
-    grouped, preview, explicit, empty, broad] = await run(preset.id)
+    splitRow, splitHits, splitFull, errors, folded, grouped, preview, explicit, empty, broad] = await run(preset.id)
   assert.deepEqual(results.map(r => r.callId), steps.map((_, i) => 'call-' + (i + 1)))
   for (const result of results) {
     assert.ok(result.projected, result.callId + ' 缺少工具值或展示数据')
@@ -176,6 +189,16 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
   assert.ok(wrap.includes('2: 【已隐藏】'))
   assert.ok(['scan.jsonl','scan.ndjson','scan.log.txt','CHECK_JSON_ENOENT','CHECK_STREAM_EIO'].every(k => extra.includes(k)))
   assert.equal(extra.match(/【已隐藏】/g)?.length, 3)
+  assert.match(splitRow, /3: 【已隐藏】\n/)
+  assert.match(splitHits, /Line 3: 【已隐藏】/)
+  assert.match(splitFull, /3: 【已隐藏】\n4: ERROR status 401/)
+  assert.match(errors, /错误线索 1 行，警告 2 行/)
+  assert.match(errors, /3: ERROR: 0:57: variable does not exist/)
+  assert.ok(folded.includes('Preview omitted progress lines 4-1199.') && folded.includes('1201: INFO uploading item 1200/1200 OK'))
+  const unfolded = original[steps.findIndex(step => step.args.file_path === rotated)]
+  assert.ok(folded.length < unfolded.length / 10)
+  console.log('通过：三行认证头在默认读、指定行和搜索中均脱敏，编译器的 0:57 报错可见。轮转日志预览 ' +
+    unfolded.length + ' → ' + folded.length + ' 字符。')
   for (const text of [grouped, preview]) {
     assert.equal(text.match(/EPIPE/g)?.length, 1)
     assert.match(text, /621: ERROR upload EPIPE at src\/publish.ts:73.*共 24 次，末次第 644 行/)

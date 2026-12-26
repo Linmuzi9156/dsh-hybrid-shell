@@ -46,7 +46,7 @@ export function compactLogPreview(text) {
   if (typeof text !== 'string' || text.length < 4096) return text
   const rows = text.split('\n')
   const lines = rows.slice(3, -3)
-  if (!/^<path>[^<>\r]+\.[Ll][Oo][Gg]<\/path>$/.test(rows[0]) ||
+  if (!/^<path>[^<>\r]+\.[Ll][Oo][Gg](?:\.\d+)?<\/path>$/.test(rows[0]) ||
       rows[1] !== '<type>file</type>' || rows[2] !== '<content>' ||
       rows.at(-1) !== '</content>' || rows.at(-3) !== '' ||
       !validFooter(rows.at(-2), lines.length) ||

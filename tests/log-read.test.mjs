@@ -127,3 +127,25 @@ test('大量线索中优先保留具体错误、源文件和不同的堆栈位�
     assert.ok(report.includes(clue))
   }
 })
+
+test('着色器等数值源码位置不是零计数，警告摘要仍保留真错和续读位置', async () => {
+  const handle = listener()
+  for (const failure of ['ERROR: 0:57: variable does not exist', 'error: 0 : 57: bad symbol',
+    '错误：0：57：非法变量', 'ERROR: 0(57) : bad symbol', 'ERROR: 0:57(3): undefined symbol']) {
+    const source = ['WARN retry', 'WARN retry', failure, '0 errors, 0 warnings', '错误数为0，警告 0']
+    const page = windowResult(source)
+    const report = (await handle(read, page)).content[0].text
+    assert.ok(report.includes('3: ' + failure), failure)
+    assert.match(report, /错误线索 1 行，警告 2 行/)
+    assert.match(report, /Use offset=6 to continue/)
+    assert.equal(await handle({ ...read, arguments: { ...args, limit: 1 } }, page), accept)
+  }
+})
+
+test('同时出现零计数与数值位置时保留诊断，在大量普通重试中优先保留具体位置', async () => {
+  const source = [...Array.from({ length: 17 }, (_, i) => 'ERROR retry ' + (i + 1)),
+    'errors: 0, warnings=0', '0 warnings; ERROR: 0:57: bad symbol', 'WARNING: 0:63: unused value']
+  const report = (await listener()(read, windowResult(source))).content[0].text
+  assert.match(report, /错误线索 18 行，警告 1 行/)
+  assert.ok(report.includes('19: ' + source[18]) && report.includes('20: ' + source[19]))
+})

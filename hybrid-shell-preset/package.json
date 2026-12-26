@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-hybrid-shell",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "private": true,
   "type": "module",
   "description": "Adds the Hybrid agent preset with session permission checks for Git Bash and sandbox-aware PowerShell.",

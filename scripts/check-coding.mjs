@@ -278,6 +278,19 @@ async function checkReadOnlyText(run) {
   assert.equal(plain.exitCode, 0)
   assert.equal(plain.stdout.text.trim().replaceAll('\r\n', '\n'), '一\n中文文件-42')
   assert.equal(plain.stderr.text, '')
+  // CP936 also encodes this glyph as a valid UTF-8 sequence for a different
+  // letter. Check each common spelling on its own, without any other output.
+  writeFileSync('one.txt', '一\n', { flag: 'wx' })
+  for (const command of ['gc -LiteralPath one.txt -Encoding UTF8', 'cat one.txt -Encoding UTF8',
+    'type one.txt -Encoding UTF8', 'Get-Content -Encoding UTF8 one.txt | Where-Object { $_ }',
+    "gc one.txt -Encoding UTF8 | ? { $_ -ne '' }"]) {
+    const test = await run('pwsh', command)
+    assert.equal(test.sandbox.mode, 'read-only')
+    assert.equal(test.exitCode, 0)
+    assert.equal(test.stderr.text, '')
+    assert.equal(test.stdout.text.trim(), '一', command)
+  }
+  console.log('通过：只读模式的 gc、cat、type 和简单 Where-Object 管道均正确回显单字“一”。')
   const node = process.env.DSH_CHECK_NODE.replaceAll("'", "''")
   const mixed = await run('pwsh', `& '${node}' -e "console.log('中文脚本-52')"; Write-Output '中文终端-53'`)
   assert.equal(mixed.exitCode, 0)

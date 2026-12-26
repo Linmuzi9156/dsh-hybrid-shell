@@ -9,6 +9,9 @@ import { cleanScratch } from '../scripts/check-scratch.mjs'
 import { searchFailure } from '../hybrid-shell-preset/skills/project-navigator/scripts/catalog.mjs'
 import { protectedLines as nativeMask } from '../hybrid-shell-preset/guard/native/privacy.mjs'
 import { protectedLines as skillMask } from '../hybrid-shell-preset/skills/log-triage/scripts/privacy-core.mjs'
+import { protectedLines as navMask } from '../hybrid-shell-preset/skills/project-navigator/scripts/privacy-core.mjs'
+import { search as nativeSearch } from '../hybrid-shell-preset/guard/native/diagnostics.mjs'
+import { search as skillSearch } from '../hybrid-shell-preset/skills/log-triage/scripts/diagnostics.mjs'
 
 const plugin = fileURLToPath(new URL('../hybrid-shell-preset', import.meta.url))
 const marker = 'SyntheticCourseKeyOnly29'
@@ -52,6 +55,73 @@ test('本地维护的重复模块保持一致，宿主和技能对同一批虚�
   const safe = [...skillMask(lines)]
   assert.deepEqual([...nativeMask(lines)], safe)
   assert.ok(!safe.join('').includes(marker) && safe.at(-1) === lines.at(-1))
+})
+
+test('从任一独立入口读认证续行时，不把认证方案当成密钥本身', () => {
+  const headers = ['Authorization:', 'authorization: ', 'Proxy-Authorization: ', 'X-Auth-Token: ',
+    '"Authorization": ', 'token=', '令牌：']
+  const schemes = ['Bearer', 'BASIC', 'Token', 'B\u200bearer', '\x1b[32mBearer\x1b[0m']
+  const gaps = ['', ' ', '\t', '\u3000', '\u00a0']
+  for (const filter of [nativeMask, skillMask, navMask]) {
+    function verify(...parts) {
+      const rows = [...parts, 'ERROR next.js:12']
+      const safe = [...filter(rows)]
+      assert.equal(safe.length, rows.length)
+      assert.ok(!safe.join('').includes(marker))
+      assert.ok(safe.at(-2).includes('【已隐藏】'))
+      assert.equal(safe.at(-1), rows.at(-1))
+    }
+    verify('Bearer', marker)
+    verify('token=', '\\', marker)
+    verify(headers[0], schemes[0], '\\', marker)
+    for (const auth of headers) for (const s of schemes) for (const gap of gaps) {
+      verify(auth, s + gap, marker)
+      verify(auth + gap + s, marker)
+      verify(auth + gap + s + ' ' + marker)
+      verify(auth, s + gap + '\\', marker)
+      verify(auth, '', gap + s, '', marker)
+      verify(auth + gap, '  ' + s + ' "' + marker, marker + '"')
+    }
+  }
+})
+
+test('原生与日志技能一致区分零计数、位置和同一行后续真错', () => {
+  for (const search of [nativeSearch, skillSearch]) {
+    for (const line of ['0 errors, 0 warnings', 'errors: 0 warnings: 0', 'ERROR: 0', 'WARNINGS=00',
+      '错误数为0，警告：0', '没有错误和警告', '未发现错误', '未检测到任何错误或警告。',
+      'no errors or warnings', 'failed: 0']) {
+      assert.match(search([line]), /错误线索 0 行，警告 0 行/, line)
+    }
+    for (const line of ['ERROR: 0:57: bad name', '错误：0：57：符号未声明', 'ERROR: 0\u00a0:\u00a057: bad',
+      'worker 0 ERROR: 0:57: bad name', '任务 0 错误：0：57：非法变量',
+      '未发现错误原因', '未发现错误。随后发生异常',
+      '0 errors, 0 warnings ERROR: 0(57) invalid', 'error: 0.5', 'error: 0x8024']) {
+      const report = search([line])
+      assert.match(report, /错误线索 1 行，警告 0 行/, line)
+      assert.ok(report.includes('1: ' + line))
+    }
+  }
+})
+
+test('从文件中段截取、搜关键词、预览和诊断共用脱敏，导航扫描也不显示虚构值', t => {
+  const { cwd, run } = sample(t)
+  const rows = ['Authorization:', 'Bearer', 'ERROR ' + marker, 'WARN retry', 'WARN retry',
+    'ERROR: 0:57: bad name', '0 errors, 0 warnings']
+  const text = rows.join('\r\n')
+  writeFileSync(join(cwd, 'split.log'), text)
+  writeFileSync(join(cwd, 'example.txt'), text)
+  const out = run(log, ['split.log'])
+  assert.match(out, /错误线索 1 行，警告 2 行/)
+  assert.match(out, /6: ERROR: 0:57: bad name/)
+  // A literal lookup still includes the zero-count line. Only the automatic
+  // diagnosis filters counters, and neither operation sees the hidden row.
+  const hits = run(log, ['split.log', '--find', 'ERROR'])
+  assert.match(hits, /命中 2 行/)
+  assert.match(hits, /6: ERROR: 0:57: bad name\n7: 0 errors, 0 warnings/)
+  assert.match(run(log, ['split.log', '--lines', '3', '4']), /3: 【已隐藏】\n4: WARN retry/)
+  assert.match(run(log, ['split.log', '--preview']), /3: 【已隐藏】/)
+  assert.match(run(nav, ['read', 'example.txt', '3', '4']), /3: 【已隐藏】/)
+  assert.equal(readFileSync(join(cwd, 'split.log'), 'utf8'), text)
 })
 
 test('不依赖外部搜索程序也能按文件定位、用行号读取及核对未展示的尾部改动', t => {

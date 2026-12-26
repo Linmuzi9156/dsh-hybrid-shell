@@ -21,14 +21,19 @@ const flags = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
 
 // Encoding hint only. Never evaluate, rewrite or authorize a command here.
 // For possible native children, preserve valid UTF-8 instead.
+const textFilter = /^(?:Where-Object|where|\?)\s+\{\s*\$_(?:\.(?:Length|Count))?(?:\s+-(?:eq|ne|lt|le|gt|ge|match|notmatch|like|notlike)\s+(?:''|"[^"$]*"|\d+|\$null))?\s*\}$/i
+
 export function onlyConsoleText(command) {
   // A literal path can itself contain a separator or parentheses.
   const text = command.replace(/'(?:[^']|'')*'/g, "''")
-  if (/[&(){}<>\x60]/.test(text)) return false
+  if (/[&()<>\x60]/.test(text)) return false
   return text.split(/[;|\r\n]/).every(part => {
     const word = part.trim()
+    // Only recognise a simple filter of the current object. Scripts that
+    // may start a native program must keep the mixed-output fallback.
+    if (/[{}]/.test(word)) return textFilter.test(word)
     return !word || /^(?:''|"[^"]*"|exit(?:\s+\d+)?)$/i.test(word) ||
-      /^(?:Write-(?:Output|Host|Error|Warning)|Get-(?:Content|Item|ChildItem|Location)|Select-(?:String|Object)|Out-String|echo)(?:\s|$)/i.test(word)
+      /^(?:Write-(?:Output|Host|Error|Warning)|Get-(?:Content|Item|ChildItem|Location)|Select-(?:String|Object)|Out-String|Where-Object|where|\?|gc|cat|type|echo)(?:\s|$)/i.test(word)
   })
 }
 

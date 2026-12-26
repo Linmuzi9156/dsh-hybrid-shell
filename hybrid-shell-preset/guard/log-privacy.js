@@ -1,4 +1,4 @@
-import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util'
+import { isDeepStrictEqual } from 'node:util'
 // The host filter uses the local, reviewed pure masker, with no session state.
 import { protectedLines } from './native/privacy.mjs'
 
@@ -23,16 +23,10 @@ function lineFilter() {
   }
   const iterator = protectedLines(input())
   return line => {
-    // A transport can wrap after an auth scheme or a continuation slash.
-    // Present these as a pending field to the shared detector. Keep the
-    // spelling of unaffected lines (including paths ending in a backslash).
-    const plain = stripVTControlCharacters(line).replace(/[\u200b-\u200f\ufeff]/g, '')
-    const normalized = plain.replace(/([=：:][ \t]*)\\[ \t]*$/, '$1')
-      .replace(/([=：:][ \t]*(?:Bearer|Basic|Token)|^\s*Bearer)$/i, '$1 ')
-    current = normalized === plain ? line : normalized
+    current = line
     const item = iterator.next()
     if (item.done || current !== undefined || typeof item.value !== 'string') throw new Error('line filter')
-    return normalized !== plain && item.value === normalized ? plain : item.value
+    return item.value
   }
 }
 

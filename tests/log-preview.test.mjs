@@ -134,3 +134,16 @@ test('上传下载进度支持固定总量，保留失败、编号断点和文�
   for (const i of [49,50,51,90,91,92,150,151,152,190,191,192]) assert.ok(text.includes(i + ': ' + lines[i-1]))
   assert.ok(text.length < read(lines).length / 4)
 })
+
+test('数字轮转日志与普通日志折叠同一段进度，保持续读行和路径边界', () => {
+  const base = read(progress(250), '(Showing lines 1-250 of 1200. Use offset=251 to continue.)')
+  const compact = compactLogPreview(base)
+  assert.ok(compact.length < base.length / 5)
+  for (const name of ['build.log.1', 'build.LOG.002', 'build.log.104']) {
+    assert.equal(compactLogPreview(base.replace('build.log', name)), compact.replace('build.log', name))
+  }
+  for (const name of ['build.log.txt', 'build.log.1.txt', 'build.log.gz', 'build.log.1.2', 'build.log.1.js']) {
+    const text = base.replace('build.log', name)
+    assert.equal(compactLogPreview(text), text)
+  }
+})

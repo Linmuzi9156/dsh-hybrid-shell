@@ -59,14 +59,17 @@ export function describeProbe(row, mode) {
       fix: '核对 DSH、PowerShell 安装与临时目录权限。不要提高会话权限重试。' }
   }
   const { version, edition, language, consoleCP, inputCP, pipelineCP } = row
-  const ok = row.chinese === true && row.clean === true
+  const chinese = row.chinese === true && (mode !== 'read-only' || row.single === true)
+  const ok = chinese && row.clean === true
   const label = cp => describeEncoding(cp) + '（' + cp + '）'
-  const result = !row.chinese ? '中文回显异常' : !row.clean ? '输出含异常或执行未通过' : '中文回显正常'
+  const result = !chinese ? '中文回显异常' : !row.clean ? '输出含异常或执行未通过' : '中文回显正常'
   const pipe = pipelineCP === 20127 ? '管道使用 ASCII，中文传给外部程序时可能丢失，建议用 PowerShell 7。' : ''
   return { ...item, status: ok ? 'ok' : 'error', version, edition, language, consoleCP, inputCP, pipelineCP,
-    chinese: row.chinese === true, clean: row.clean === true,
+    chinese, clean: row.clean === true,
+    ...(mode === 'read-only' && { single: row.single === true }),
     detail: version + ' ' + edition + ' · ' + language + '，控制台输出 ' + label(consoleCP) +
-      '，输入 ' + label(inputCP) + '，管道 ' + label(pipelineCP) + '。' + result + '。' + pipe,
+      '，输入 ' + label(inputCP) + '，管道 ' + label(pipelineCP) + '。' + result + '。' +
+      (mode !== 'read-only' ? '' : row.single ? '别名和管道单字测试正常。' : '别名和管道单字测试未通过。') + pipe,
     ...(!ok && { fix: '请保留原权限，核对混合模式的编码适配和 DSH 版本。查看中文文件可先用内置 read 或 grep。' }),
   }
 }

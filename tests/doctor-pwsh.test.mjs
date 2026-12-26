@@ -16,13 +16,20 @@ function sample(mode = 'read-only') {
     content: [{ type: 'text', text: body }],
   }
 }
-const report = r => describeProbe(measurement(r, 'read-only'), 'read-only')
+function aliasSample() {
+  const r = sample()
+  r.content[0].text = r.value.stdout.text = '一\r\n'
+  return r
+}
+const report = (r, alias = aliasSample()) => describeProbe(measurement(r, 'read-only', alias), 'read-only')
 
 test('体检区分版本、语言模式、控制台和管道编码，以实际回显判断是否正常', () => {
   const checked = report(sample())
   assert.equal(checked.version, '7.7.1')
   assert.equal(checked.language, 'ConstrainedLanguage')
   assert.equal(checked.status, 'ok')
+  assert.equal(checked.single, true)
+  assert.match(checked.detail, /别名和管道单字测试正常/)
   assert.equal(checked.consoleCP, 936)
   assert.equal(checked.inputCP, 936)
   assert.equal(checked.pipelineCP, 65001)
@@ -36,6 +43,22 @@ test('体检区分版本、语言模式、控制台和管道编码，以实际�
   const legacy = sample()
   legacy.value.stdout.text = legacy.value.stdout.text.replace('65001', '20127')
   assert.match(report(legacy).detail, /ASCII.*中文传给外部程序时可能丢失/)
+})
+
+test('只读体检另查单字，合法 UTF-8 误解码、未执行和权限变化均不能通过', () => {
+  for (const change of [
+    r => { r.value.stdout.text = '\u04bb\r\n' },
+    r => { r.content[0].text = '\u04bb\r\n' },
+    r => { r.value.sandbox.mode = 'workspace-write' },
+    r => { r.value.stderr.text = 'unexpected' },
+  ]) {
+    const alias = aliasSample()
+    change(alias)
+    assert.equal(report(sample(), alias).status, 'error')
+  }
+  const missing = measurement(sample(), 'read-only')
+  assert.equal(missing.single, false)
+  assert.equal(describeProbe(missing, 'read-only').status, 'error')
 })
 
 test('即使退出码为零也识别乱码、静默失败、脱离沙箱和只在模型文字中损坏的情况', () => {

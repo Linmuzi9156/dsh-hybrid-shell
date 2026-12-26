@@ -1,7 +1,7 @@
 {
   "SKILL.md": "e5569740db04fe3119c0cf140525ec5989853482850787ffc59c373ff62f983b",
-  "scripts/diagnostics.mjs": "b22fd1dc7e2634abef47bf4a244a92acb6db763956a59cbc18219f246544cc0d",
+  "scripts/diagnostics.mjs": "d015d2ffd469b7bf068e0a7bba041cb47378c54cff0ee5df766b2fe7e3d6dbe0",
   "scripts/log.mjs": "fdcae63db7a6f2725364c1e91cb7d88a01f9f7f9e0c10d0e06204fa7f4361a84",
-  "scripts/privacy.mjs": "6b4d9f92d688a921b4abe677a93efc7c953a628ad12452dd271b26e1b6bc2306",
-  "scripts/progress.mjs": "365ad81883158788dd155632d3094db2264c110a86d06ab008f93b74bc922e02"
+  "scripts/privacy.mjs": "2636ff6935c32110422bc9eaf645c11521674bf51cef23397ffd63e90ee127b1",
+  "scripts/progress.mjs": "ed4fe46a05a5ac139f9f5295bf65ae8427af71616dd3d0cd313e16e6f399bea8"
 }
