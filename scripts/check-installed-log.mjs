@@ -23,6 +23,11 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
     'ERROR: 0:57: variable does not exist')
   const text = body.join('\n')
   writeFileSync(file, text, { flag: 'wx' })
+  const clockFile = 'course.log.1'
+  const rows = Array.from({length: 600}, (_, i) =>
+    new Date(Date.UTC(2026, 5, 4, 9, 0, i)).toISOString() + ' INFO processing item ' + (i + 1) + '/600')
+  rows[310] = 'ERROR task.js:94 ENOENT'
+  writeFileSync(clockFile, rows.join('\n'), { flag: 'wx' })
   const options = ['', '--find ENOENT', '--lines 20 46', '--preview']
   const steps = [{ name: 'skill', args: { name: 'log-triage' } }, ...options.map(option => ({
     name: 'pwsh', args: {
@@ -30,6 +35,12 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
       description: 'Check a synthetic log with the installed local skill',
     },
   }))]
+  steps.push(
+    { name: 'read', args: { file_path: clockFile } },
+    { name: 'grep', args: { pattern: 'processing', path: clockFile } },
+    { name: 'read', args: { file_path: clockFile, offset: 310, limit: 3 } },
+    { name: 'read', args: { file_path: file } },
+  )
   const llm = await load('dsh-llm')
   await mount(llm)
   const outputs = []
@@ -56,27 +67,36 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
   try {
     assert.equal(ctx.sandboxPolicy.resolve({ session: handle.agent.session }).mode, 'workspace-write')
     handle.agent.followup(llm.createUserMessage({
-      content: [{ type: 'text', text: 'Inspect external.log.' }], source: { kind: 'user' },
+      content: [{ type: 'text', text: 'Use log-triage to inspect external.log.' }], source: { kind: 'user' },
     }))
     await handle.agent.whenIdle()
     assert.equal(leaked, false, '外部项目技能调用出现虚构敏感值')
     assert.equal(outputs.length, steps.length)
-    for (const clue of ['Skip skills for simple permitted commands', '仅排查权限拒绝',
-      '仅用于静态检查命令', '先用默认 read', 'default `read` first']) {
+    for (const clue of ['Skip bundled skills for routine commands and log checks unless requested',
+      '仅排查混合模式', '仅静态检查命令', '仅在内置读取不足', '仅用于跨文件追踪', 'default `read` first']) {
       assert.ok(instructions.includes(clue), '首次请求缺少技能选择提示 ' + clue)
     }
-    console.log('通过：首次模型请求能看到常规命令直接执行、按需检查语法和优先读日志预览的指引。')
+    assert.ok(!instructions.includes('$env:Path="$env:DSH_HYBRID_BIN;'))
+    assert.ok(outputs[0].includes('$env:Path="$env:DSH_HYBRID_BIN;') && outputs[0].includes('--refresh'))
+    console.log('通过：首次请求包含四项技能的适用范围，普通日志先读预览。脚本启动方法在指定技能时可见。')
     const base = outputs[0].match(/Base directory for this skill: (.+)/)?.[1]
     assert.ok(base && relative(base, dir) === '', '需从 DSH 用户技能目录发现 log-triage')
-    for (const [i, output] of outputs.slice(1).entries()) {
+    for (const [i, output] of outputs.slice(1, 1 + options.length).entries()) {
       assert.ok(output.includes('21: FATAL src/report.js:37 ENOENT') && output.includes('【已隐藏】'),
         '请核对技能读取模式 ' + (options[i] || '默认') + '、Node 路径或沙箱权限')
     }
     assert.ok(outputs[1].includes('共 40 次，末次第 41 行') && outputs[1].includes('警告 0 行'))
     assert.match(outputs[1], /46: ERROR: 0:57: variable does not exist/)
-    for (const text of outputs.slice(3)) assert.match(text, /45: 【已隐藏】\r?\n46: ERROR: 0:57:/)
+    for (const text of outputs.slice(3, 5)) assert.match(text, /45: 【已隐藏】\r?\n46: ERROR: 0:57:/)
     assert.ok(outputs[2].includes('命中 1 行') && outputs[3].includes('22: ERROR retry'))
     assert.equal(readFileSync(file, 'utf8'), text)
+    const [preview, search, range, full] = outputs.slice(-4)
+    assert.ok(preview.includes('311: ERROR task.js:94 ENOENT') && preview.length < 1400)
+    assert.ok(search.includes('250 of 599 matches') && search.includes('连续进度行 3-248'))
+    assert.ok(range.includes('310: ' + rows[309]) && range.includes('312: ' + rows[311]))
+    assert.ok(full.includes('文件末尾') && full.includes('共 40 次'))
+    assert.equal(readFileSync(clockFile, 'utf8'), rows.join('\n'))
+    console.log('通过：带时间戳的进度在读取与搜索中折叠，故障原文、范围复核和文件末尾标记正确。')
     console.log('通过：项目外的 DSH 从用户技能目录加载 log-triage。受限 PowerShell 使用' +
       (node === bundled ? ' DSH 自带 Node.js' : '检查脚本使用的 Node.js') +
       ' 完成默认分析、关键词、按行和预览，均未发现虚构敏感值泄漏。')

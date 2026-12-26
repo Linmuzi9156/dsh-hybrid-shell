@@ -85,15 +85,18 @@ async function run(project, checkShell) {
     const prefix = preset.plugins.find(row => row.id === 'persona').config.prefix
     assert.ok(rendered.includes(prefix.replace('{{model}}', 'offline')))
     for (const marker of [
-      'coursework', 'DeepSeek Harness', '`glob`', '`grep`', '`read`', '`edit`', '`write`',
-      'project-navigator', 'windows-shell-check', 'DSH_HYBRID_BIN', '--refresh', 'native `read`',
-      'reuse an unchanged session read', 'Preserve user edits', 'Reread on conflicts',
-      'default `read` first', '`offset`', '`limit`', 'win-native-boundaries', 'log-triage',
-      'Skip skills for simple permitted commands', 'syntax checks only', 'instead of retrying regexes',
-      'Use known paths directly', 'only for unknown paths', 'Stop at sufficient evidence',
+      'coursework', '`grep`', '`read`', '`edit`', '`write`', 'trusted DSH_HOME/skills',
+      'reuse a current native `read`', 'Preserve user edits', 'Reread on conflicts',
+      'default `read` first', 'Report counts by scope', 'Check permissions including jobs',
+      'Skip bundled skills for routine commands and log checks unless requested', 'instead of retrying regexes',
+      'Use known paths directly', 'Stop when sufficient', 'Follow project rules',
       'only in `danger-full-access`', 'Never bypass denials or file checks', 'Never restore secrets',
     ]) assert.ok(prefix.includes(marker), `助手指引缺少 ${marker}`)
-    assert.ok(prefix.length <= 1200, '复核新增常驻说明是否可以移至按需指引')
+    assert.ok(prefix.length <= 800, '复核新增常驻说明是否可以移至按需指引')
+    // These instructions already come from DSH. Check the actual assembled
+    // prompt, not a duplicate in the Hybrid persona.
+    for (const marker of ['DeepSeek Harness','Use the glob tool','Use the grep tool','offset and limit',
+      'Read a file before editing','exit code: N']) assert.ok(rendered.includes(marker), '检查宿主指引 ' + marker)
     checkShellDescriptions(ctx, agent, prompt.tools)
     const tools = prompt.tools.map(tool => tool.name)
     for (const name of ['glob', 'grep', 'read', 'edit', 'write', 'pwsh']) assert.ok(tools.includes(name), name)
@@ -144,19 +147,26 @@ async function run(project, checkShell) {
 // Check the model's actual view and the native definitions. An upstream
 // change must stay visible until reviewed, including for background jobs.
 function checkShellDescriptions(ctx, agent, tools, jobs = false) {
-  for (const name of ['bash', 'pwsh']) {
+  for (const name of ['bash', 'pwsh', 'glob', 'grep']) {
     const projection = tools.find(t => t.name === name)
     const tool = ctx.tools.get(name, agent)
     assert.ok(projection && tool?.origin, name)
     assert.equal(projection.description, tool.description)
     assert.equal(tool.parameters, tool.origin.parameters)
     assert.deepEqual(projection.parameters, tool.origin.parameters)
-    assert.equal(!!projection.parameters.properties.run_in_background, jobs)
+    const shell = name === 'bash' || name === 'pwsh'
+    if (shell) assert.equal(!!projection.parameters.properties.run_in_background, jobs)
     const updated = tool.origin.description + ' Additional policy warning.'
     const newer = adaptTool({ ...tool.origin, description: updated }, true)
     assert.equal(newer.description, updated, '宿主更新说明时必须保留新原文')
     if (tool.description === tool.origin.description) {
       console.warn(name + ' 使用宿主原文，请复核新版说明与输入开销。')
+      continue
+    }
+    if (!shell) {
+      assert.equal(tool.guidance, tool.origin.guidance)
+      assert.match(tool.description, name === 'glob' ? /100 paths by modification time/ : /250 matching lines/)
+      assert.ok(tool.description.length < tool.origin.description.length)
       continue
     }
     assert.ok(tool.description.length < tool.origin.description.length / 2)

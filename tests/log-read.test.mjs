@@ -149,3 +149,35 @@ test('同时出现零计数与数值位置时保留诊断，在大量普通重�
   assert.match(report, /错误线索 18 行，警告 1 行/)
   assert.ok(report.includes('19: ' + source[18]) && report.includes('20: ' + source[19]))
 })
+
+test('重复日志仅在确实读至末尾时报告末尾，分页或行截短时不误报覆盖范围', async () => {
+  const handle = listener()
+  function report(rows, total, footer) {
+    const page = windowResult(rows)
+    page.value.totalLines = total
+    page.content[0].text = page.content[0].text.replace(/\(Showing lines .+\)/, footer)
+    return page
+  }
+  const rows = ['ERROR retry', 'ERROR retry', 'FATAL test.js:57 ENOENT']
+  const full = '(End of file - total 3 lines)'
+  const next = '(Showing lines 1-3 of 15. Use offset=4 to continue.)'
+  const capped = '(Output capped. Showing lines 1-3. Use offset=4 to continue.)'
+  const page = report(rows,3,full)
+  const out = (await handle(read,page)).content[0].text
+  assert.match(out, /文件末尾/)
+  assert.match(out, /共 2 次，末次第 2 行/)
+  assert.ok(out.includes(full))
+  for (const item of [report(rows,15,next), report(rows,3,capped),
+    report([...rows.slice(0,2), '【已隐藏】... (line truncated to 2000 chars)'],3,full)]) {
+    const text = (await handle(read,item)).content[0].text
+    assert.match(text, /仅统计本页可见/)
+    assert.doesNotMatch(text, /文件末尾/)
+    assert.ok(text.endsWith(item.content[0].text.split('\n').slice(-3).join('\n')))
+  }
+  for (const bad of [report(rows,9,full), report(rows,3,'(End of file - total 80 lines)'),
+    report(rows,15,next.replace('offset=4','offset=5')),report(rows,80,next)]) {
+    assert.equal(await handle(read,bad),accept)
+  }
+  for(const extra of [{host:{}}, {environment:{}}, {arguments:{...args, host:'remote'}},
+    {arguments:{...args, environment:'remote'}}]) assert.equal(await handle({...read,...extra},page),accept)
+})

@@ -103,3 +103,75 @@ export function dialectHint(shell, command) {
     if (hint) return hint
   }
 }
+
+// These diagnostics never participate in shell routing. Only classify
+// positional rg paths. Unknown options may consume a pattern, glob or
+// replacement, so leave such commands to the user.
+const switches = new Set([
+  'files', 'files-with-matches', 'files-without-match', 'fixed-strings', 'ignore-case', 'case-sensitive',
+  'smart-case', 'line-number', 'no-line-number', 'hidden', 'no-ignore', 'no-config', 'no-messages',
+  'no-heading', 'heading', 'no-filename', 'with-filename', 'no-follow', 'follow', 'word-regexp',
+  'line-regexp', 'multiline', 'multiline-dotall', 'json', 'count', 'count-matches', 'quiet', 'pcre2',
+  'vimgrep', 'column', 'only-matching', 'no-require-git', 'invert-match', 'text', 'stats',
+])
+const operands = new Set([
+  'glob', 'iglob', 'type', 'type-not', 'type-add', 'type-clear', 'regexp', 'file', 'replace',
+  'context', 'after-context', 'before-context', 'max-depth', 'max-count', 'max-columns', 'max-filesize',
+  'threads', 'color', 'colors', 'encoding', 'engine', 'sort', 'sortr', 'path-separator',
+])
+
+function rgPaths([head, ...args]) {
+  if (!/^rg(?:\.exe)?$/i.test(head)) return []
+  const paths = []
+  let needPattern = true, flags = true
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]
+    if (flags && word === '--') { flags = false; continue }
+    if (flags && word.startsWith('--')) {
+      const name = word.slice(2).split('=', 1)[0]
+      if (name === 'files' || name === 'regexp' || name === 'file') needPattern = false
+      if (operands.has(name)) {
+        if (!word.includes('=')) i++
+      } else if (!switches.has(name)) return []
+    } else if (flags && /^-./.test(word)) {
+      for (let j = 1; j < word.length; j++) {
+        const flag = word[j]
+        if ('defgtTrABCEjmM'.includes(flag)) {
+          if (flag === 'e' || flag === 'f') needPattern = false
+          if (j + 1 === word.length) i++
+          break
+        }
+        if (!'abcFHiIlLnNopPqsSuvwxzU0.'.includes(flag)) return []
+      }
+    } else paths.push(word)
+  }
+  return needPattern ? paths.slice(1) : paths
+}
+
+// Static checks omit stderr. For a real tool result also require a known
+// matching failure. Never interpolate the query or path in the advice.
+export function rgPathHint(command, stderr) {
+  if (typeof command !== 'string' || command.length > 65536) return
+  const invalid = new Set()
+  if (stderr !== undefined) {
+    for (const line of stderr.split(/\r?\n/)) {
+      if (!line.startsWith('rg: ') || !line.endsWith('(os error 123)')) continue
+      const end = line.indexOf(': ', 4)
+      if (end > 4) invalid.add(line.slice(4, end))
+    }
+  }
+  for (const words of commands(command, 'pwsh')) {
+    for (const word of rgPaths(words)) {
+      const quoted = /^(['"])[^'"]*\1$/.test(word)
+      const path = quoted ? word.slice(1, -1) : word
+      if (/[$\x60"']|^@|^\\\\\?\\/.test(path)) continue
+      if (!quoted && /\{[^{}\s,]+,[^{}\s]+\}/.test(path) &&
+        (stderr === undefined || (/^ParserError:/i.test(stderr) && stderr.includes(path)))) {
+        return 'PowerShell 不会用大括号展开多个路径。请在原权限内分别列出文件路径。'
+      }
+      if (/[*?]/.test(path) && (stderr === undefined || invalid.has(path))) {
+        return "PowerShell 中 rg 的路径通配符加引号也不会展开。用 -g 筛选，如 rg -n -F -g '*.mjs' -- '关键词' scripts。"
+      }
+    }
+  }
+}

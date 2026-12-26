@@ -24,6 +24,8 @@ function sample(mode) {
     'src/report.ts': lines.join('\r\n'),
     'tests/report.test.ts': 'import {buildReport as report} from "../src/report"\nassert.ok(report(60))\n',
     'src/unrelated.ts': 'export function calculateOther() {return 1}\n',
+    'near.tsv': ['a'.repeat(12000), 'score column', 'b'.repeat(12000)].join('\r\n'),
+    'row.tsv': 'a'.repeat(9000) + 'gradeTarget' + 'z'.repeat(3000),
     '.env': 'API_KEY=' + marker,
   }
   for (const [name, body] of Object.entries(files)) {
@@ -71,6 +73,14 @@ export async function checkInstalledNavigation({ ctx, load, mount, preset }, hom
     project('read src/report.ts'), project('read src/report.ts 36 38'),
     run(quote(literal) + ' | node ' + script(shell) + ' bash'),
   ]
+  const extra = [
+    project('read near.tsv:2'), project('find gradeTarget --in row.tsv'),
+    project('read row.tsv:1:9001 --budget 800'),
+    run(quote("rg -F grade 'src/*.ts'") + ' | node ' + script(shell) + ' pwsh'),
+    { name: 'read', args: { file_path: 'row.tsv', offset: 1, limit: 1 } },
+    { name: 'grep', args: { path: 'row.tsv', pattern: 'gradeTarget' } },
+  ]
+  steps.push(...extra)
   const llm = await load('dsh-llm')
   await mount(llm)
   const outputs = []
@@ -107,10 +117,22 @@ export async function checkInstalledNavigation({ ctx, load, mount, preset }, hom
     for (const [i, name] of [nav, shell].entries()) {
       const base = outputs[i].match(/Base directory for this skill: (.+)/)?.[1]
       assert.ok(base && relative(base, join(skills, name)) === '', '未从用户目录加载 ' + name)
+      assert.ok(outputs[i].includes('$env:Path="$env:DSH_HYBRID_BIN;'), '未提供本机技能启动指引 ' + name)
     }
     assert.equal(ctx.sandboxPolicy.resolve({ session: handle.agent.session }).mode, mode)
     const paths = outputs[2]
-    const [names, find, local, outline, read, check] = outputs.slice(-6)
+    const [names, find, local, outline, read, check] = outputs.slice(-6 - extra.length)
+    const [near, match, part, advice, ...native] = outputs.slice(-extra.length)
+    assert.ok(near.includes('2: score column') && near.length < 300)
+    for (const answer of [match, part]) {
+      assert.ok(answer.includes('row.tsv:1:9001') && answer.includes('gradeTarget') && answer.length < 800)
+    }
+    assert.match(part, /未更新读取记录/)
+    assert.match(advice, /通配符.*-g.*未执行/)
+    for (const answer of native) {
+      assert.match(answer, /line truncated[\s\S]*project-navigator/)
+      assert.ok(!answer.includes('gradeTarget'), '补读提示不得恢复内置工具截掉的内容')
+    }
     for (const exe of [node, rg]) {
       assert.ok(paths.toLowerCase().includes(exe.toLowerCase()), '请核对混合模式的 DSH_HYBRID_BIN 及 ' + exe)
     }
@@ -145,7 +167,7 @@ export async function checkInstalledNavigation({ ctx, load, mount, preset }, hom
     console.log('通过：项目外发现项目导航和命令检查技能。' +
       (full ? '完全访问测试用 DSH 自带 Node.js、rg 完成概览、文件名定位和跨文件追踪。'
         : '受限测试用 DSH 原生 glob、grep 跨文件定位。') +
-      '单文件搜索、提纲和按行补读均通过，敏感值已隐藏，待检查命令未执行。')
+      '单文件搜索、提纲、长行定位和按列补读均通过，敏感值已隐藏，路径检查未执行待查命令。')
   } finally {
     await handle.dispose()
   }

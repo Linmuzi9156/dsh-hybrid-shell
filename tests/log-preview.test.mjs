@@ -147,3 +147,46 @@ test('数字轮转日志与普通日志折叠同一段进度，保持续读行�
     assert.equal(compactLogPreview(text), text)
   }
 })
+
+const timed = (i, seconds = i) =>
+  new Date(Date.UTC(2026, 5, 4, 9, 0, seconds)).toISOString() + ' INFO processing item ' + i + '/600'
+
+test('带时间戳的严格递增进度保留原始时间、错误上下文、补读位置及文件尾注', () => {
+  for (const format of [s => s, s => s.replace('T', ' ').replace('.000Z', ',123'),
+    s => '[' + s.slice(11, 19) + '] ' + s.slice(25), s => s.replace('Z', '+08:00')]) {
+    const rows = Array.from({length: 600}, (_, i) => format(timed(i + 1)))
+    rows[310] = '2026-06-04T09:05:11.000Z ERROR task.js:94 ENOENT'
+    const input = read(rows, '(Output capped. Showing lines 1-600. Use offset=601 to continue.)')
+    const out = compactLogPreview(input)
+    assert.ok(out.length < input.length / 10)
+    for (const n of [1,2,309,310,311,312,313,599,600]) assert.ok(out.includes(n + ': ' + rows[n - 1]))
+    assert.match(out, /omitted progress lines 3-308/)
+    assert.match(out, /omitted progress lines 314-598/)
+    assert.match(out, /Use offset=601 to continue/)
+    assert.equal(compactLogPreview(out), out)
+  }
+})
+
+test('时区、日期、精度、时钟倒退、长停顿、跳号、脱敏及额外字段都中断进度段', () => {
+  const rows = Array.from({length: 210}, (_, i) => timed(i + 1))
+  const edits = [
+    line => line.replace('Z', '-07:00'), line => line.replace('06-04', '06-05'),
+    line => line.replace('.000Z','Z'), () => timed(101, 45), () => timed(101, 161),
+    () => timed(333), line => line + ' 【已隐藏】', line => line + ' retry',
+    line => line.replace('09:', '25:'), line => '[' + line, line => line.replace('INFO', 'WARN'),
+    line => line.replace('06-04', '02-30'), line => line.replace('Z', '+26:00'),
+    line => line.replace('.000Z', '.800Z').replace('processing', 'loading'),
+  ]
+  for (const change of edits) {
+    const input = rows.slice()
+    input[100] = change(input[100])
+    const out = compactLogPreview(read(input))
+    assert.ok(out.includes('101: ' + input[100]), input[100])
+    assert.ok(out.includes('100: ' + input[99]) && out.includes('102: ' + input[101]))
+  }
+  for (const repeated of [s => s.replace('06-04','02-30'), s => s.replace('09:', '25:'),
+    s => s.replace('Z', '+26:00'), s => '[' + s, s => s + ' extra']) {
+    const input = read(rows.map(repeated))
+    assert.equal(compactLogPreview(input), input)
+  }
+})

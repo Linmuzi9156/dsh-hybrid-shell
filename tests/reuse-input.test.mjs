@@ -46,6 +46,41 @@ test('不把脱敏片段、截断行及不完整的搜索结果提示为可直�
   }
 })
 
+test('内置长行只增加补读方法，保留正文、元数据和被截掉的片段，不引导读取日志或远端', () => {
+  const lead = 'a'.repeat(2000)
+  const tail = 'SyntheticUnseenTarget'
+  const shortened = lead + '... (line truncated to 2000 chars)'
+  for (const name of ['read', 'grep']) {
+    const tool = adaptTool({name, execute() { assert.fail() }}, true)
+    function page(path) {
+      const text = name === 'read'
+        ? '<path>' + path + '</path>\n<type>file</type>\n<content>\n1: ' + shortened + '\n\n(End of file - total 1 lines)\n</content>'
+        : 'Found 1 match\n\n' + path + '\nLine 1: ' + lead + ' (line truncated)'
+      const value = name === 'read' ? {path, lines:[{number:1, text:shortened}]} :
+        {matches:[{path, lineNumber:1, line:lead + tail}]}
+      return Object.freeze({ value, content: Object.freeze([{type:'text', text}]) })
+    }
+    const result = page('course.tsv')
+    const before = JSON.stringify(result)
+    const shown = tool.finalizeContent({}, result)
+    assert.equal(shown[0], result.content[0])
+    assert.match(shown[1].text, /project-navigator.*find.*read 文件:行:列.*内置 read/)
+    assert.ok(!JSON.stringify(shown).includes(tail))
+    assert.equal(JSON.stringify(result), before)
+    for (const extra of [{host:{}}, {parent:{}}, {environment:{}}, {arguments:{environment:{}}}]) {
+      assert.equal(tool.finalizeContent(extra, result), result.content)
+    }
+    for (const path of ['task.log', 'task.log.2.txt', 'task.jsonl', '.env.js', 'credentials.csv', 'app.min.js']) {
+      const skipped = page(path)
+      assert.equal(tool.finalizeContent({}, skipped), skipped.content)
+    }
+    for (const change of [{value:{}}, {isError:true}, {content:[{type:'text', text:'other (line truncated)'}]}]) {
+      const other = {...result, ...change}
+      assert.equal(tool.finalizeContent({}, other), other.content)
+    }
+  }
+})
+
 test('只给本机 PowerShell 的工作区授权失败追加中文说明，不更改、重试或扩大权限', () => {
   const denied = 'Error: sandbox-local: windows-acl workspace grant failed: Win32Error'
   const content = Object.freeze([{ type:'text', text:denied }])
@@ -59,6 +94,36 @@ test('只给本机 PowerShell 的工作区授权失败追加中文说明，不�
   assert.equal(adaptTool({ name:'bash' }, true).finalizeContent({},failure), content)
   const other = [{ type:'text', text:'command output ' + denied }]
   assert.equal(tool.finalizeContent({}, { ...failure, content:other }), other)
+})
+
+test('只有本地 PowerShell 的失败状态、命令和报错相符时才追加路径提示，不回显参数或重试', () => {
+  const tool = adaptTool({ name:'pwsh', execute() { assert.fail() } }, true)
+  const content = Object.freeze([{ type:'text', text:'native failure' }])
+  for (const [path, text, expected] of [
+    ['src/{a,b}.ts', 'ParserError: \r\nLine |\r\n1 | ... src/{a,b}.ts', /大括号.*分别/],
+    ["'src/*.ts'", 'rg: src/*.ts: IO error for operation on src/*.ts: invalid (os error 123)\n', /通配符.*-g/],
+  ]) {
+    const command = '$env:Path=$env:DSH_HYBRID_BIN; rg -n -F -- HiddenSearchWord ' + path
+    const exec = { arguments:{ command } }
+    const sandbox = Object.freeze({ mode:'workspace-write', denied:false })
+    const value = Object.freeze({ exitCode:1, sandbox, stderr:{ text } })
+    const result = Object.freeze({ isError:false, value, content })
+    const shown = tool.finalizeContent(exec, result)
+    assert.equal(shown[0], content[0])
+    assert.match(shown[1].text, expected)
+    assert.doesNotMatch(shown[1].text, /HiddenSearchWord|Bash|未执行/)
+    for (const extra of [{host:{}}, {environment:{}}, {parent:{}}, {arguments:{command:'Write-Output sample'}},
+      {arguments:{command:'rg x -g "*.ts" src'}}, {arguments:{command, host:'remote'}}]) {
+      assert.equal(tool.finalizeContent({...exec, ...extra}, result), content)
+    }
+    for (const patch of [{exitCode:0}, {aborted:true}, {timedOut:true}, {sandbox:{denied:true}},
+      {stderr:{text:''}}, {stderr:{text:'OtherError: access denied'}}, {stderr:{text:'rg: data (os error 5)'}},
+      {stderr:{text:'ParserError: different problem'}}, {stderr:{text:'rg: other/*.ts: invalid (os error 123)'}}]) {
+      assert.equal(tool.finalizeContent(exec, { ...result, value:{...value, ...patch} }), content)
+    }
+    assert.equal(tool.finalizeContent(exec, {...result, isError:true}), content)
+    assert.equal(adaptTool({name:'bash'}, true).finalizeContent(exec, result), content)
+  }
 })
 
 const file = '课程 资料/文件.log'

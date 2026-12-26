@@ -1,4 +1,4 @@
-import { dialectHint } from './dialect.mjs'
+import { dialectHint, rgPathHint } from './dialect.mjs'
 
 async function check([shell, ...extra]) {
   if (extra.length || !['pwsh', 'bash'].includes(shell) || process.stdin.isTTY) {
@@ -11,7 +11,10 @@ async function check([shell, ...extra]) {
   }
   if (!command.trim() || command.includes('\0')) throw new Error('需要非空的命令文本。')
 
-  const hint = dialectHint(shell, command.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n'))
+  const text = command.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n')
+  const hint = dialectHint(shell, text)
+  const path = !hint && shell === 'pwsh' && rgPathHint(text)
+  if (path) return console.log(path + '仅检查文本，未执行。')
   const current = shell === 'pwsh' ? 'PowerShell' : 'Bash'
   const other = shell === 'pwsh' ? 'Bash' : 'PowerShell'
   console.log(hint

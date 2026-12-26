@@ -3,14 +3,15 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { lstatSync, readFileSync } from 'node:fs'
 import { catalog, checked, declarationCandidates, kind, overview } from './catalog.mjs'
 import { contextView, digest, history, sessionID, repeatNotice } from './privacy.mjs'
-import { fingerprint, readFile, readModule, searchFile, searchLimit, trace } from './source.mjs'
+import { fingerprint, focusedRead, readFile, readModule, searchFile, searchLimit, trace } from './source.mjs'
 
 const help = [
   'node project.mjs map [--in 目录]',
   'node project.mjs trace 入口文件 [函数名] [--depth 深度] [--limit 每组数量]',
   'node project.mjs files 路径片段 [--in 目录] [--limit 数量]',
   'node project.mjs find 关键词 [--in 目录或文件 | --file 文件名] [--limit 数量] [--context 邻近行数]',
-  'node project.mjs read 文件 [行号 [结束行] | --find 关键词]（也支持 文件:行号）',
+  'node project.mjs read 文件 [行号 [结束行 | --column 列号] | --find 关键词]（也支持 文件:行号 或 文件:行号:列号）',
+  '列号从 1 开始，按脱敏后的 UTF-16 计数。提纲或截短预览不更新读取记录。',
   'node project.mjs check 文件 [文件…]',
   '在 DSH 修改已知文件，直接使用内置 read 和 edit。本脚本的 check 只核对导航记录。',
   '受限会话用内置 glob 和 grep 跨文件定位。已知路径可用 find 词 --in 文件。',
@@ -71,25 +72,22 @@ function byFilename(name, limit) {
 
 function unambiguous(item) {
   return item.count === 1 && !item.repeated &&
-    item.best[0].rows.every(row => !row.clipped && !(row.hit && row.text.includes('【已隐藏】')))
+    item.best[0].rows.every(row => !row.hit || !row.text.includes('【已隐藏】'))
 }
 
 // Explicit read only. These are the actual, contiguous masked source lines
 // and the whole-file fingerprint computed from the same open descriptor.
-function readMatch(file, term, radius, budget) {
-  const hit = searchFile(file, term.toLowerCase(), radius, true)
+function readMatch(file, term, radius, options) {
+  const hit = searchFile(file, term.toLowerCase(), radius, options.budget)
   if (!hit.count) throw new Error('未命中，未更新编辑依据。请核对关键词。')
-  const at = hit.best.map(m => m.at).join('、')
-  if (!unambiguous(hit)) {
-    const reason = hit.count > 1 || hit.repeated ? '有多处命中' : '片段过长或命中行含脱敏值'
-    throw new Error(reason + '，未更新编辑依据。候选行 ' + at + '，请按行 read 核对。')
+  const { at, column, rows } = hit.best[0]
+  const ambiguous = hit.count > 1 || hit.repeated
+  if (ambiguous || rows.some(row => row.hit && row.text.includes('【已隐藏】'))) {
+    const reason = ambiguous ? '有多处命中' : '命中行含脱敏值'
+    const places = hit.best.flatMap(m => [m.column, ...m.extra].map(c => m.at + ':' + c)).slice(0, 3).join('、')
+    throw new Error(reason + '，未更新编辑依据。候选行:列 ' + places + '，请按位置 read 核对。')
   }
-  const rows = hit.best[0].rows.map(row => row.number + ': ' + row.text)
-  const body = [file.name + ':' + at, ...rows]
-  if (body.join('\n').length + 80 > budget) {
-    throw new Error('片段超过预算，未更新编辑依据。请用 read 补读第 ' + at + ' 行附近。')
-  }
-  return { body, version: hit.version }
+  return { body: focusedRead(file, rows, at, column, options), version: hit.version }
 }
 
 function evidence(item, radius) {
@@ -97,12 +95,15 @@ function evidence(item, radius) {
   for (const match of item.best) {
     for (const row of match.rows) if (Math.abs(row.number - match.at) <= radius) rows.set(row.number, row)
   }
-  const { at, role } = item.best[0]
-  const output = ['', item.type + ' · ' + role + '  ' + item.name + ':' + at + '  （命中 ' + item.count + ' 行）']
+  const { at, role, column } = item.best[0]
+  const location = item.name + ':' + at + (rows.get(at).clipped ? ':' + column : '')
+  const output = ['', item.type + ' · ' + role + '  ' + location + '  （命中 ' + item.count + ' 行）']
   let last
   for (const [n, row] of [...rows].sort(([a], [b]) => a - b)) {
     if (last && n > last + 1) output.push('  …')
-    output.push((row.hit ? '> ' : '  ') + n + ': ' + row.text)
+    const col = row.hit && row.clipped ? ':' + row.column : ''
+    const more = row.clipped && row.extra?.length ? '  另见本行第 ' + row.extra.join('、') + ' 列。' : ''
+    output.push((row.hit ? '> ' : '  ') + n + col + ': ' + row.text + more)
     last = n
   }
   if (item.copies.length) output.push('  内容相同  ' + item.copies.slice(0, 2).join('，') +
@@ -154,17 +155,24 @@ function find({ files, folder, single, partial }, needle, limit, radius, budget,
 
   const output = ['复核 ' + scanned + ' 个文件，脱敏后命中 ' + hits + ' 个文件。> 为匹配行，按内容去重。']
   const omitted = queue.length - scanned
+  const longHint = '长行截短，可用 read 文件:行:列 补读。列号按脱敏后 UTF-16 从 1 计。'
   if (!partial && !omitted && hits === 1 && unambiguous(selected[0])) {
     const item = selected[0]
-    const { at, role, rows } = item.best[0]
-    const title = item.type + ' · ' + role + '  ' + item.name + ':' + at
+    const { at, column, role, rows } = item.best[0]
+    const clipped = rows.some(r => r.clipped)
+    const title = item.type + ' · ' + role + '  ' + item.name + ':' + at +
+      (rows.some(r => r.hit && r.clipped) ? ':' + column : '')
     const lines = rows.map(r => (r.hit ? '> ' : '  ') + r.number + ': ' + r.text)
-    if (title.length + lines.join('\n').length + 2 <= budget) return [title, ...lines]
+    const block = [title, ...lines, ...(clipped ? [longHint] : [])]
+    if (block.join('\n').length + 1 <= budget) {
+      blocks.push({ name: item.name, start: 0, block, clipped })
+      return block
+    }
   }
   if (omitted) output.push('另有 ' + omitted + ' 个候选未能检查或超出扫描上限，可用 --in 缩小范围。')
   if (!selected.length && !single) output.push('可用 files 查文件名。超过 2 MiB 的文件请用 --in 指定文件路径。')
   const clipped = selected.some(item => item.best.some(hit => hit.rows.some(row => row.clipped)))
-  if (clipped) output.push('长行已截短，必要时用 read 按行补读。')
+  if (clipped) output.push(longHint)
   const allowance = Math.floor((budget - 180) / Math.max(selected.length, 1))
   for (const item of selected) {
     let block = evidence(item, radius)
@@ -235,10 +243,10 @@ function searchChanges(body, blocks, request, known) {
 function conflict(store, path, required) {
   try {
     const observed = store.observed(path)
-    if (!observed) return required ? '本会话还没有读取这个文件。' : ''
+    if (!observed) return required ? '本会话还没有读取这个文件的完整片段。预览不建立记录。' : ''
     const age = Date.now() - observed.time
     if (age < 0 || age >= 86400000) return '读取记录已过期。'
-    if (fingerprint(checked(path)) !== observed.hash) return '文件已被修改或替换。'
+    if (fingerprint(checked(path)) !== observed.hash) return '文件已被修改或替换，或读取记录来自旧版。'
     return ''
   } catch {
     return '文件已消失、路径改变或无法安全核对。'
@@ -294,7 +302,7 @@ function run() {
     allowPositionals: true,
     options: {
       in: { type: 'string' }, file: { type: 'string' }, find: { type: 'string' },
-      limit: { type: 'string' }, context: { type: 'string' },
+      limit: { type: 'string' }, context: { type: 'string' }, column: { type: 'string' },
       budget: { type: 'string' }, help: { type: 'boolean' },
       session: { type: 'string' }, refresh: { type: 'boolean' }, depth: { type: 'string' },
     },
@@ -304,13 +312,19 @@ function run() {
   // Accept copied diagnostic locations. Only split a numeric suffix on read,
   // never in a query, and let checked() enforce the original path policy.
   if (action === 'read' && positionals.length === 2 && values.find === undefined) {
-    const ref = positionals[1].match(/^(.+?)(?::([1-9]\d*)(?::[1-9]\d*)?|#L([1-9]\d*)(?:-L([1-9]\d*))?)$/)
+    const ref = positionals[1].match(/^(.+?)(?::([1-9]\d*)(?::([1-9]\d*))?|#L([1-9]\d*)(?:-L([1-9]\d*))?)$/)
     let literalName = false
-    if (ref?.[3]) {
+    if (ref?.[4]) {
       try { checked(positionals[1]); literalName = true }
       catch (e) { if (e.code !== 'ENOENT') throw e }
     }
-    if (ref && !literalName) positionals.splice(1, 1, ref[1], ref[2] ?? ref[3], ...(ref[4] ? [ref[4]] : []))
+    if (ref && !literalName) {
+      if (ref[3]) {
+        if (values.column !== undefined) throw new Error('请只指定一次列号。')
+        values.column = ref[3]
+      }
+      positionals.splice(1, 1, ref[1], ref[2] ?? ref[4], ...(ref[5] ? [ref[5]] : []))
+    }
   }
   const [, arg, from, to] = positionals
   if (action === 'hook' && positionals.length === 1) return beforePatch()
@@ -335,10 +349,13 @@ function run() {
   const limit = number(values.limit ?? (action === 'files' ? '15' : '6'), 1, 30)
   const versions = []
   const request = [action, ...positionals.slice(1), scope, width, limit, budget]
+  if (action === 'read' && values.budget !== undefined) request.push('explicit-budget')
   if (locating) request.push('find', values.find)
+  if (values.column !== undefined) request.push('column', values.column)
   if (values.file !== undefined) request.push('file', values.file)
   let body, shorten, changed = false, message = '', complete = true
   if ((locating && (action !== 'read' || positionals.length !== 2 || !literal(values.find))) ||
+      (values.column !== undefined && (action !== 'read' || from === undefined || to !== undefined)) ||
       (values.file !== undefined && (action !== 'find' || values.in !== undefined)) ||
       (values.context !== undefined && action !== 'find' &&
       !(action === 'read' && (locating || from !== undefined) && to === undefined)) ||
@@ -353,6 +370,7 @@ function run() {
     complete = result.complete
   } else if (action === 'read' && arg && positionals.length <= 4) {
     const at = from === undefined ? undefined : number(from, 1, 100000000)
+    const column = values.column === undefined ? undefined : number(values.column, 1, 100000000)
     const first = at && (to === undefined ? Math.max(1, at - width) : at)
     const last = at && (to === undefined ? at + width : number(to, at, 100000000))
     const file = checked(arg)
@@ -366,17 +384,25 @@ function run() {
           fingerprint(file) === old.hash) return repeatNotice
       } catch { /* a missing or corrupt record is not evidence of a repeat */ }
     } else if (session) message = '本次无法记录完整文件版本。'
+    const options = { first, last, focus: to === undefined || first === last ? at : undefined, column,
+      budget, explicitBudget: values.budget !== undefined, clipped: () => { complete = false },
+      observe: tracking ? hash => { version = hash } : undefined }
     if (locating) {
-      const match = readMatch(file, values.find, width, budget)
+      const match = readMatch(file, values.find, width, options)
       body = match.body
       if (tracking) version = match.version
     } else {
-      body = readFile(file, first, last, budget, () => { complete = false },
-        tracking ? hash => { version = hash } : undefined)
+      body = readFile(file, options)
     }
-    if (version) {
+    changed = !!version && !!old && old.hash !== version
+    // The descriptor fingerprint covers the whole file even for a preview.
+    // Commit it only when the requested material fits in the final display.
+    if (changed) body.unshift('文件或读取记录有变化，请保留其他改动。')
+    if (!complete || body.join('\n').length + 1 > budget) {
+      complete = false
+      body.unshift('仅供预览，未更新读取记录。')
+    } else if (version) {
       versions.push(version)
-      changed = !!old && old.hash !== version
       if (first && !changed) shorten = known => overlapping(body, first, last, to ? null : at, version, known)
       try { store.observe(file.absolute, version) }
       catch { message = '无法记录版本，编辑前必须重新核对。' }
@@ -401,7 +427,6 @@ function run() {
     complete = complete && !index.partial && (action !== 'find' || versions.length === index.files.length)
     if (index.partial) body.unshift('部分路径无法检索，以下为可读部分。')
   } else throw new Error(help)
-  if (changed) body.unshift('文件自上次读取后有变化，已显示当前版本。请保留其他改动。')
   if (message) body.unshift(message)
   const text = body.join('\n')
   if (store && !message && complete && text.length + 1 <= budget) {

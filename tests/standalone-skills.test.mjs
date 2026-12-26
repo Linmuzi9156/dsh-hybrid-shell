@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { cleanScratch } from '../scripts/check-scratch.mjs'
 import { searchFailure } from '../hybrid-shell-preset/skills/project-navigator/scripts/catalog.mjs'
+import { focusedRead } from '../hybrid-shell-preset/skills/project-navigator/scripts/source.mjs'
 import { protectedLines as nativeMask } from '../hybrid-shell-preset/guard/native/privacy.mjs'
 import { protectedLines as skillMask } from '../hybrid-shell-preset/skills/log-triage/scripts/privacy-core.mjs'
 import { protectedLines as navMask } from '../hybrid-shell-preset/skills/project-navigator/scripts/privacy-core.mjs'
@@ -30,8 +31,20 @@ function sample(t) {
   const vars = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SystemRoot|WINDIR|ComSpec|PATHEXT)$/i.test(k)))
   const env = { ...vars, PATH: '', DSH_SESSION_ID: 'lesson', DSH_SHELL: '1', DSH_HYBRID_CONTEXT: '1',
     DSH_HOME: box.path, DSH_PROFILE: 'test', TEMP: temp, TMP: temp, TMPDIR: temp }
+  const scripts = new Set()
   function run(skill, args, { status = 0, input, extra } = {}) {
-    const r = spawnSync(process.execPath, [join(plugin, 'skills', skill), ...args], {
+    if (!scripts.has(skill)) {
+      const dir = skill.split('/')[0] + '/scripts'
+      const source = join(plugin, 'skills', dir)
+      const target = join(box.path, dir)
+      mkdirSync(target, { recursive: true })
+      for (const item of readdirSync(source, { withFileTypes: true })) {
+        assert.ok(item.isFile())
+        copyFileSync(join(source, item.name), join(target, item.name))
+      }
+      scripts.add(skill)
+    }
+    const r = spawnSync(process.execPath, [join(box.path, skill), ...args], {
       windowsHide: true, cwd, env: { ...env, ...extra }, input, encoding: 'utf8', timeout: 12000,
     })
     assert.ifError(r.error)
@@ -152,6 +165,107 @@ test('关键词歧义、缺失或命中隐藏值时不建立技能读取记录',
   }
 })
 
+test('导航优先保留指定行，左右长行、最小预算和唯一关键词都不会挤走它', t => {
+  const { cwd, run } = sample(t)
+  const file = 'near.tsv'
+  writeFileSync(join(cwd, file), ['a'.repeat(12000), '前文', '评分目标', '后文', 'b'.repeat(12000)].join('\r\n'))
+  for (const args of [[file + ':3'], [file, '3'], [file + '#L3'], [file, '--find', '评分目标']]) {
+    const out = run(nav, ['read', ...args, '--budget', '800'])
+    assert.match(out, /2: 前文\n3: 评分目标\n4: 后文/)
+    assert.ok(out.length < 300 && !out.includes('aaaa') && !out.includes('bbbb'))
+    assert.match(out, /省略|预览/)
+  }
+  assert.match(run(nav, ['read', file + ':6'], { status: 1 }), /超出.*5/)
+  assert.match(run(nav, ['read', file + '#L2-L4']), /3: 评分目标/)
+  assert.match(run(nav, ['check', file]), /核对通过/)
+})
+
+test('长行窗口保留目标和完整字符，行列编号、改动通知及续读指引都计入上限', () => {
+  const file = { name: '资料/'.repeat(100) + 'row.tsv' }
+  const focus = 12345678
+  const rows = [{ number: focus, text: '😀'.repeat(250000) + 'TARGET' + '😀'.repeat(250000) }]
+  for (const budget of [800, 6000, 24000]) {
+    for (const column of [undefined, 1, 500001, 1000006]) {
+      let preview = false
+      const body = focusedRead(file, rows, focus, column,
+        { budget, explicitBudget: true, clipped: () => { preview = true } })
+      assert.ok(preview)
+      if (!column) body.push('其余行请从第 ' + (focus + 1) + ' 行继续。')
+      body.unshift('仅供预览，未更新读取记录。', '文件或读取记录有变化，请保留其他改动。')
+      const text = body.join('\n') + '\n'
+      assert.ok(text.length <= budget && text.isWellFormed())
+      if (column === 500001) assert.ok(text.includes('TARGET'))
+    }
+  }
+})
+
+test('长行先定位再按列补读，关键词与复制的绝对路径都能在小预算内看到目标', t => {
+  const { cwd, run } = sample(t)
+  const file = '课堂 数据.tsv'
+  const path = join(cwd, file)
+  const head = '😀İ中文'.repeat(1800)
+  const col = head.length + 1
+  const target = 'GradeCalculation'
+  const line = head + target + '😀'.repeat(1500)
+  writeFileSync(path, '\ufeff第一行\r\n' + line + '\r\n尾行', 'utf16le')
+  const where = file + ':2:' + col
+  const hit = run(nav, ['find', target.toLowerCase(), '--in', file, '--budget', '800'])
+  assert.ok(hit.includes(where) && hit.includes(target) && hit.includes('列'))
+  for (const args of [[where], [path + ':2:' + col], [file, '2', '--column', String(col)], [file, '--find', target]]) {
+    const text = run(nav, ['read', ...args, '--budget', '800'])
+    assert.ok(text.includes(where) && text.includes(target) && text.includes('列'))
+    assert.ok(!text.includes('\ufffd') && text.length < 800)
+    assert.match(text, /未更新.*记录/)
+  }
+  assert.match(run(nav, ['check', file], { status: 1 }), /没有读取/)
+  assert.match(run(nav, ['read', file + ':2:1']), /😀İ中文/)
+  assert.ok(run(nav, ['read', file + ':2:' + line.length]).includes('😀😀'))
+  assert.match(run(nav, ['read', file + ':2:' + (line.length + 2)], { status: 1 }), /列.*超出/)
+  assert.match(run(nav, ['read', file, '2', '2', '--budget', '16000']), /GradeCalculation/)
+  assert.match(run(nav, ['check', file]), /核对通过/)
+})
+
+test('提纲、截断行、部分范围和变化后的预览都不能更新核对依据，也不会被去重吞掉', t => {
+  const { cwd, run } = sample(t)
+  const file = 'a.txt'
+  const path = join(cwd, file)
+  const long = 'FIRST_VALUE' + 'x'.repeat(12000) + 'LAST_VALUE'
+  writeFileSync(path, 'head\n' + long + '\ntail\n')
+  for (const args of [[file], [file, '2', '2'], [file, '1', '3'], [file + ':2:12012']]) {
+    const text = run(nav, ['read', ...args])
+    assert.match(text, /未更新.*记录/)
+    assert.equal(run(nav, ['read', ...args]), text)
+    assert.match(run(nav, ['check', file], { status: 1 }), /没有读取/)
+  }
+  assert.match(run(nav, ['read', file, '3', '3']), /3: tail/)
+  assert.match(run(nav, ['check', file]), /核对通过/)
+  writeFileSync(path, 'head\n' + long + '\nedit\n')
+  assert.match(run(nav, ['read', file + ':2:12012']), /有变化[\s\S]*LAST_VALUE/)
+  assert.match(run(nav, ['check', file], { status: 1 }), /修改或替换/)
+  assert.match(run(nav, ['read', file, '3', '3']), /3: edit/)
+  assert.match(run(nav, ['check', file]), /核对通过/)
+})
+
+test('列号来自脱敏后的完整行，不能按原文位置绕过跨行过滤、凭据排除或歧义检查', t => {
+  const { cwd, run } = sample(t)
+  const file = 'sample.tsv'
+  const prefix = 'token="' + marker + '" ' + 'a'.repeat(5000)
+  const text = ['Authorization:', 'Bearer', marker, prefix + 'TARGET_CODE', 'b'.repeat(5000) + 'DUP DUP'].join('\n')
+  writeFileSync(join(cwd, file), text)
+  const col = 'token="【已隐藏】" '.length + 5001
+  const where = file + ':4:' + col
+  assert.ok(run(nav, ['find', 'TARGET_CODE', '--in', file]).includes(where))
+  assert.match(run(nav, ['read', where, '--budget', '800']), /TARGET_CODE/)
+  assert.match(run(nav, ['read', file + ':3:2', '--context', '0']), /【已隐藏】/)
+  assert.match(run(nav, ['read', file, '--find', 'TARGET_CODE'], { status: 1 }), /脱敏/)
+  assert.match(run(nav, ['read', file, '--find', 'DUP'], { status: 1 }), /多处.*5:5001、5:5005/)
+  assert.match(run(nav, ['find', 'DUP', '--in', file]), /第 5005 列/)
+  for (const args of [[file, '--column', '2'], [file + ':2:2', '--column', '2'], [file, '1', '2', '--column', '1'],
+    [file, '2', '--column', '0'], ['.env:1:1'], ['../escape:1:1']]) run(nav, ['read', ...args], { status: 1 })
+  assert.match(run(nav, ['check', file], { status: 1 }), /没有读取/)
+  assert.equal(readFileSync(join(cwd, file), 'utf8'), text)
+})
+
 test('独立日志技能保留错误、位置和可恢复省略范围，每页只提醒一次', t => {
   const { cwd, run } = sample(t)
   const lines = Array.from({ length: 300 }, (_, i) => 'INFO processing module-' + (i + 1))
@@ -176,6 +290,29 @@ test('命令检查区分指令和参数，命令文本始终只作为数据', t 
   assert.match(run(shell, ['pwsh'], { input: 'export SAMPLE=yes' }), /发现 Bash 写法/)
   assert.match(run(shell, ['bash'], { input: 'echo Get-Service' }), /未发现/)
   assert.throws(() => readFileSync(join(cwd, 'never.txt')), { code: 'ENOENT' })
+})
+
+test('PowerShell 静态检查只提醒 rg 的路径展开，区分搜索词、选项、引号和已经正确的写法', t => {
+  const { cwd, run } = sample(t)
+  const inspect = input => run(shell, ['pwsh'], { input })
+  for (const input of ['rg -n -F neat scripts/{a,b}.mjs', 'rg --files src/{core,ui}/index.ts',
+    'rg -n -- neat .\x5cscripts\x5c{a,b}.mjs | Select-Object -First 1']) {
+    assert.match(inspect(input), /大括号.*分别.*未执行/)
+  }
+  for (const path of ['scripts/check*.mjs', "'scripts/check*.mjs'", '"代码 路径/测?.js"', '*.json']) {
+    assert.match(inspect('rg -nF -- ' + marker + ' ' + path), /通配符.*-g.*未执行/)
+    assert.match(inspect('rg.exe -e word ' + path), /通配符.*-g/)
+  }
+  assert.match(inspect("rg -g'*.ts' --files src/*.ts; echo bad > never.txt"), /通配符.*-g/)
+  assert.throws(() => readFileSync(join(cwd, 'never.txt')), { code: 'ENOENT' })
+  for (const input of ["rg -n -F -g 'check*.mjs' -- '1.12' scripts", 'rg --files -g *.ts src',
+    "rg --glob='*.ts' 'scripts/*.mjs' src", "rg -n 'a{1,3}' scripts/a.mjs scripts/b.mjs",
+    "rg -e 'scripts/*.mjs' --iglob '*.mjs' .", 'rg -F -- scripts/*.mjs', "rg -g '{a,b}.mjs' neat scripts",
+    'git ls-files "*.mjs"', 'Get-ChildItem scripts/*.mjs', 'node --test tests/*.mjs',
+    "Write-Output 'rg neat scripts/*.mjs'", 'rg x . # rg x scripts/*.mjs', 'rg --no-config -n -F neat scripts']) {
+    assert.match(inspect(input), /未发现/, input)
+  }
+  assert.match(run(shell, ['bash'], { input: 'rg x scripts/{a,b}.mjs' }), /未发现/)
 })
 
 test('搜索按真实故障分类，不回显查询、路径或错误原文', () => {

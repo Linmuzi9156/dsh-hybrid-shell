@@ -1,16 +1,15 @@
 ---
 name: project-navigator
-description: 定位 DSH 项目文件，追踪定义、调用和测试。简单编辑直接用内置读写。
+description: 仅用于跨文件追踪、项目概览和长行定位。普通读写用内置工具。
 metadata:
-  version: "1.10.0"
+  version: "1.12.0"
 ---
 
-**编辑已知文件**　先用 DSH 内置 `read` 读目标行，再用 `edit` 局部修改。同一会话已读且未变时直接编辑。无需先跑导航脚本。收到未读或版本变化提示时，用内置 `read` 重读并保留他人修改。冲突无法合并时询问用户。
+已知文件先用内置 `read`，未变可复用，再用 `edit`。冲突时重读并保留他人修改。受限或权限不明时，目录搜索用内置 `glob`、`grep`。避开凭据、私密目录和产物。不要切换终端或放宽权限重试。
 
-**查找**　只读、项目写入或权限不明时，用内置 `glob` 定位路径、`grep` 搜索内容。限定相关范围，避开凭据、私密目录和构建产物。同名文件先确认路径。已有完整答案就停止。不要切换终端或放宽权限重试。
+在项目中用 `node "<脚本>"` 加参数，脚本取 [scripts/project.mjs](scripts/project.mjs) 的绝对路径。本机 PowerShell 如有 DSH_HYBRID_BIN，命令前加 `$env:Path="$env:DSH_HYBRID_BIN;$env:Path";`。
 
-需要进一步分析时，在目标项目运行 `node "<脚本>"` 加以下参数，脚本取 [scripts/project.mjs](scripts/project.mjs) 的实际绝对路径。
+- `find 词 --in 文件` 定位，`--context 0` 只看命中行。已知位置用 `read 文件:行` 或 `read 文件:行:列`。列按脱敏后 UTF-16 从 1 计。也可用 `read 文件 起始行 结束行`、`read 文件 --find 唯一词`。上限可调至 `--budget 24000`。
+- 完全访问下用 `files 片段`、`find 词 --file 文件名`、`find 词` 或 `map`。同名先核对路径。`trace 入口文件 [名称]` 支持 JS、TS、JSX、TSX 和 Python 3，区分静态关联与同名线索。
 
-- 已知文件用 `find 词 --in 文件`。只看命中行加 `--context 0`。按行查看用 `read 文件:行号` 或 `read 文件 起始行 结束行`。按唯一关键词查看上下文用 `read 文件 --find 词`。
-- 完全访问下，目录查找可用 `find 词 --file 文件名`、`files 片段`、`find 词`，需要项目结构才用 `map`。跨文件分析用 `trace 入口文件 [名称]`，支持 JS、TS、JSX、TSX 和 Python 3。区分静态关联和同名线索。
-- 脚本 `check 文件…` 只核对脚本自己的读取记录，不能替代内置读取。前文不可见时加 `--refresh`。勿搜索密钥或写回脱敏和截短的内容。
+答案够用即停。`check 文件` 仅核对导航记录，提纲和截短预览不更新记录，不能授权编辑。前文不可见加 `--refresh`。勿写回脱敏或截短的内容。

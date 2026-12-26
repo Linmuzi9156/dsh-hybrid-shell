@@ -138,6 +138,21 @@ test('日志进度仅折叠编号和行号同时连续的部分，保留边界�
   assert.ok(text.length < input.content[0].text.length / 2)
 })
 
+test('带时间的日志搜索不跨越行号断点或任务长停顿，保留原生总数及恢复位置', () => {
+  const matches = Array.from({length: 110}, (_, i) => {
+    const stamp = new Date(Date.UTC(2026, 5, 4, 9, 0, i + (i >= 61 ? 100 : 0))).toISOString()
+    return row(i + (i < 30 ? 1 : 3), stamp + ' INFO processing item ' + (i + 1) + '/110')
+  })
+  const footer = '\n\n(Full grep result stored at: grep-results.txt. Use read to retrieve it.)'
+  const input = result(matches, 100, footer)
+  const text = textOf(show(input))
+  assert.match(text, /^Found 100 of 110 matches/)
+  assert.ok(text.endsWith(footer))
+  for (const n of [1,2,29,30,33,34,62,63,64,65,101,102]) assert.ok(text.includes('Line ' + n + ': '))
+  for (const gap of ['3-28','35-61','66-100']) assert.ok(text.includes('连续进度行 ' + gap), gap)
+  assert.doesNotMatch(text, /Line 103:/)
+})
+
 test('不同堆栈保留对应报错，零错误计数与不完整进度不当作诊断', () => {
   for (const lines of [
     Array(20).fill('INFO 0 errors, 0 warnings'),

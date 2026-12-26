@@ -101,6 +101,12 @@ export async function checkSkillSession({ ctx, load, mount, preset }, home) {
     assert.ok(readFileSync(file, 'utf8') === revised && readFileSync(logFile, 'utf8') === body)
     console.log('通过：受限会话自动复用代码和日志，强制重读仍脱敏。相同目录中的另一会话首次读取完整，版本核对彼此独立。')
     await a(nav + 'find score --file sample.ts', '本次未扫描目录')
+    const wide = join(cwd, 'wide.tsv')
+    writeFileSync(wide, 'x'.repeat(9000) + 'lateMatch\nok\n', { flag: 'wx' })
+    assert.match(await a(nav + 'read wide.tsv:1:9001'), /未更新读取记录[\s\S]*lateMatch/)
+    await a(nav + 'check wide.tsv', '还没有读取')
+    assert.match(await a(nav + 'read wide.tsv 2 2'), /2: ok/)
+    assert.match(await a(nav + 'check wide.tsv'), /核对通过/)
     await compareEdits(ctx, handles[0].agent, cwd, a, nav)
   } finally {
     for (const handle of handles.reverse()) await handle.dispose()

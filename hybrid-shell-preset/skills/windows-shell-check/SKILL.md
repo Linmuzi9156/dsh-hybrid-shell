@@ -1,16 +1,16 @@
 ---
 name: windows-shell-check
-description: 仅用于静态检查命令或诊断 PowerShell 与 Bash 混写。常规执行无需加载。
+description: 仅静态检查命令文本或排查终端语法混用。常规执行无需加载。
 metadata:
-  version: "0.7.1"
+  version: "0.9.0"
 ---
 
-仅检查命令时直接解释，不运行原命令。常规查询无需再加载其他技能。Windows 服务、注册表和对象管道用 PowerShell。Git、Node.js、Python 沿用当前终端。
+只检查时不执行原命令。Windows 服务、注册表和对象管道用 PowerShell。勿换终端绕过权限。`rg` 的路径分开写，通配符用 `-g '*.mjs'`。
 
-不确定时将整条命令作为纯文本传给本技能 [scripts/check.mjs](scripts/check.mjs)。例如在 PowerShell 中检查 Bash 写法。
+用[脚本](scripts/check.mjs)绝对路径，目标选 `pwsh` 或 `bash`。标准输入只传纯文本。PowerShell 单引号内的单引号写两次，禁止插入表达式。
 
 ```powershell
-'git status | Select-Object -First 5' | node "<脚本绝对路径>" bash
+'git status | Select-Object -First 5' | node "<脚本>" bash
 ```
 
-目标终端选 `pwsh` 或 `bash`。用已有文本文件或单引号字面量传入，内部单引号写两次，禁止插入可执行表达式。仅做静态检查，区分参数与命令，说明误用位置和等价写法。只要求检查时不要执行，不得换终端绕过权限。
+本机若有 DSH_HYBRID_BIN，在管道前加 `$env:Path="$env:DSH_HYBRID_BIN;$env:Path";`。

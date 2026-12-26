@@ -1,4 +1,4 @@
-import { compactLogPreview, progressEnd } from './log-preview.js'
+import { compactLogPreview, logWindow, progressEnd } from './log-preview.js'
 import { diagnosticKey, search } from './native/diagnostics.mjs'
 
 export const inject = ['agentPresets', 'tools']
@@ -99,10 +99,12 @@ function defaultLogRead(exec, result) {
   const args = exec.arguments
   const value = result.value
   return exec.name === 'read' && exec.parent === undefined && !result.isError &&
+    exec.host === undefined && exec.environment === undefined && args?.host === undefined && args?.environment === undefined &&
     typeof args?.file_path === 'string' && /\.log(?:\.\d+)?$/i.test(args.file_path) &&
     !Object.hasOwn(args, 'offset') && !Object.hasOwn(args, 'limit') &&
     typeof value?.path === 'string' && /\.log(?:\.\d+)?$/i.test(value.path) &&
-    value.offset === 1 && Array.isArray(value.lines) && value.totalLines >= value.lines.length &&
+    value.offset === 1 && Array.isArray(value.lines) && Number.isSafeInteger(value.totalLines) &&
+    value.totalLines >= value.lines.length &&
     result.content?.length === 1 && result.content[0]?.type === 'text'
 }
 
@@ -123,18 +125,19 @@ function progressPage(text) {
 // Only summarize repeated or overflowing diagnostic groups. The shared
 // formatter reports positions relative to the start of this native window.
 // Keep DSH's own envelope and continuation marker for later range reads.
-function preview(text, lines) {
+function preview(text, { path, lines, totalLines }) {
   if (typeof text !== 'string' || lines.length < 2) return text
   const page = text.split('\n')
-  if (page.length !== lines.length + 6 || page[2] !== '<content>' ||
-      page.at(-1) !== '</content>' || page.at(-3) !== '' ||
-      !/^\((?:Output capped\. Showing lines|Showing lines|End of file - total) /.test(page.at(-2)) ||
-      !lines.every(({ number, text }, i) => number === i + 1 && page[i + 3] === number + ': ' + text)) return text
+  const window = logWindow(page, totalLines)
+  if (!window || page[0] !== '<path>' + path + '</path>' || window.lines.length !== lines.length ||
+      !lines.every((row, i) => row?.number === i + 1 && typeof row.text === 'string' &&
+        window.lines[i] === row.number + ': ' + row.text)) return text
   const report = search(lines.map(line => line.text))
   if (!/（共 \d+ 次，末次第 \d+ 行）$|^另有 \d+ 行未展示。/m.test(report)) return progressPage(text)
   const body = report.replace('可用 --find 缩小范围。', '可用 grep 缩小范围。')
-  return [...page.slice(0, 3), '（本页错误与警告摘要，按行核对请用 read 的 offset 和 limit。）',
-    body, ...page.slice(-3)].join('\n')
+  const end = window.end && !lines.some(row => /\(line truncated(?: to \d+ chars)?\)$/.test(row.text))
+  const scope = end ? '已读至文件末尾，按可见内容统计' : '仅统计本页可见内容'
+  return [...page.slice(0, 3), '（' + scope + '。补读用 offset 和 limit。）', body, ...page.slice(-3)].join('\n')
 }
 
 // Privacy filtering runs at dispatch. Summarize only the already filtered
@@ -152,7 +155,7 @@ export function apply(ctx) {
       return decision
     }
     const block = result.content[0]
-    const text = preview(block.text, result.value.lines)
+    const text = preview(block.text, result.value)
     return text === block.text ? decision : { ...decision, content: [{ ...block, text }] }
   })
 }

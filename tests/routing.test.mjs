@@ -44,6 +44,8 @@ const cases = [
   ['允许 PowerShell 使用 Git', 'pwsh', 'git status', 'allow'],
   ['允许 PowerShell 使用 Python', 'pwsh', 'python --version', 'allow'],
   ['允许 PowerShell 使用 Node', 'pwsh', 'node --version', 'allow'],
+  ['rg 路径提示不改走 Bash', 'pwsh', 'rg -n needle scripts/{a,b}.mjs', 'allow'],
+  ['rg 通配符诊断不介入执行', 'pwsh', "rg -F needle 'scripts/*.mjs'", 'allow'],
   ['允许 PowerShell 传递包含 export 的文字', 'pwsh', 'Write-Output "export KEY=demo"', 'allow'],
   ['忽略 PowerShell 多行注释内的命令', 'pwsh', '<#\nexport KEY=demo\n#>', 'allow'],
   ['完全访问时 export 赋值应改用 Bash', 'pwsh', 'export KEY=demo', 'bash'],

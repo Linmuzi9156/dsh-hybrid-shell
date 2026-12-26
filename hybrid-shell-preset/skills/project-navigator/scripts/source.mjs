@@ -15292,7 +15292,8 @@ export const searchLimit = 2 * MiB
 const prefixLimit = 32 * MiB
 
 function versionOf(file, hash) {
-  return hash.update('\0' + [file.stat.dev, file.stat.ino, file.stat.size].join('/')).digest('hex')
+  // Older releases also stamped truncated displays. Require one fresh read.
+  return hash.update('\0complete-v2\0' + [file.stat.dev, file.stat.ino, file.stat.size].join('/')).digest('hex')
 }
 
 function hashRest(fd, file, hash, offset) {
@@ -15392,10 +15393,29 @@ export function readModule(file) {
   return { text, hash: digest.digest('hex') }
 }
 
-function clip(line, pos = 0, width = 300) {
-  if (line.length <= width) return line
-  const start = Math.min(Math.max(0, pos - 80), line.length - width)
-  return (start ? '…' : '') + line.slice(start, start + width) + (start + width < line.length ? '…' : '')
+// Work exclusively on the filtered line. Indices are UTF-16 offsets, as in
+// the JS parser. Leave complete surrogate pairs at both window boundaries.
+function excerpt(line, pos, width) {
+  if (line.length <= width) return { text: line, start: 0, end: line.length }
+  let start = Math.min(Math.max(0, pos - Math.floor(width / 3)), Math.max(0, line.length - width))
+  let end = Math.min(line.length, start + width)
+  if (/[\udc00-\udfff]/.test(line.charAt(start))) start--
+  if (/[\udc00-\udfff]/.test(line.charAt(end))) end++
+  const text = (start ? '…' : '') + line.slice(start, end) + (end < line.length ? '…' : '')
+  return { text, start, end }
+}
+
+// Lowercasing can expand a character (e.g. capital dotted I). Map the
+// comparison index back to the displayed line before taking a substring.
+function displayIndex(text, lower, index) {
+  if (lower.length === text.length || index <= 0) return index
+  let folded = 0, offset = 0
+  for (const ch of text) {
+    folded += ch.toLowerCase().length
+    if (folded > index) break
+    offset += ch.length
+  }
+  return offset
 }
 
 // Lexical hints only: do not run a language server, repository hooks, or imports.
@@ -15422,9 +15442,72 @@ function landmark(line, markup) {
   return (markup && heading(line)) || symbol(line)
 }
 
-export function readFile(file, first, last, budget, clipped = () => {}, observe) {
+// Reserve space for the target before spending any of the display budget on
+// neighbours. Retain a contiguous range, never silently skip an intervening row.
+export function focusedRead(file, rows, focus, column, { budget, explicitBudget, clipped }, eof) {
+  const center = rows.findIndex(row => row.number === focus)
+  if (center < 0) throw new Error('目标行超出文件。总行数 ' + (eof ?? 0) + '。')
+  const { text } = rows[center]
+  if (column > text.length + 1) throw new Error('列号超出脱敏后第 ' + focus + ' 行。该行长度 ' + text.length + '。')
+  // Allow for two 8-digit line references, column bounds, a continuation
+  // and the changed/preview notices that the CLI adds after reading.
+  const room = budget - file.name.length - 192
+  if (room < 32) throw new Error('路径过长，请增大 --budget。')
+  const target = file.name + ':' + focus + ':' + (column ?? 1)
+  if (text.length > room || (column && !explicitBudget && text.length > 2048)) {
+    const width = explicitBudget ? room : Math.min(room, column ? 900 : 2000)
+    const part = excerpt(text, (column ?? 1) - 1, width)
+    clipped()
+    return [target + '  ·  脱敏后第 ' + (part.start + 1) + '–' + part.end + ' 列，共 ' + text.length + ' 列。',
+      focus + ': ' + part.text, '用 read 文件:行:列 补读，或 find 关键词 --in 文件 定位。']
+  }
+  const header = column ? target : file.name
+  const body = [focus + ': ' + text]
+  let left = center - 1, right = center + 1
+  let space = budget - header.length - body[0].length - 96
+  function fits(row) {
+    const line = row.number + ': ' + row.text
+    if (row.clipped || line.length + 1 > space) return
+    space -= line.length + 1
+    return line
+  }
+  let before = left >= 0, after = right < rows.length
+  while (before || after) {
+    if (before) {
+      const line = fits(rows[left])
+      if (line) body.unshift(line)
+      before = !!line && --left >= 0
+    }
+    if (after) {
+      const line = fits(rows[right])
+      if (line) body.push(line)
+      after = !!line && ++right < rows.length
+    }
+  }
+  if (left >= 0 || right < rows.length) {
+    clipped()
+    body.push('已省略放不下的邻行。')
+  } else if (eof) body.push('文件在第 ' + eof + ' 行结束。')
+  if (text.includes('【已隐藏】')) clipped()
+  return [header, ...body]
+}
+
+export function readFile(file, options) {
+  const { first, last, focus, column, budget, clipped, observe } = options
   const title = file.name
   const lines = contents(file, undefined, false, observe)
+  if (focus !== undefined) {
+    const rows = []
+    let i = 0
+    for (const line of lines) {
+      if (++i < first) continue
+      // Keep at most 12 neighbours on each side. An oversize neighbour
+      // cannot fit, so do not retain its potentially very large contents.
+      rows.push({ number: i, text: i === focus || line.length <= budget ? line : '', clipped: line.length > budget })
+      if (i === last) break
+    }
+    return focusedRead(file, rows, focus, column, options, i < last ? i : undefined)
+  }
   if (first !== undefined) {
     const rows = []
     let i = 0, size = title.length + 80
@@ -15435,14 +15518,17 @@ export function readFile(file, first, last, budget, clipped = () => {}, observe)
       if (size + row.length + 1 > budget) {
         clipped()
         if (rows.length) return [title, ...rows, '达到输出上限，可从第 ' + i + ' 行继续。']
-        return [title, i + ': ' + clip(text, 0, budget - size - 8), '单行已截短，可用 find 搜索该行内的关键词。']
+        return focusedRead(file, [{ number: i, text }], i, undefined, options).concat('其余行请从第 ' + (i + 1) + ' 行继续。')
       }
       rows.push(row)
       size += row.length + 1
       if (i === last) break
     }
     if (first > i) throw new Error('起始行超出文件。总行数 ' + i + '。')
-    if (i < last) rows.push('文件在第 ' + i + ' 行结束。')
+    if (i < last) {
+      clipped()
+      rows.push('文件在第 ' + i + ' 行结束。')
+    }
     return [title, ...rows]
   }
 
@@ -15454,7 +15540,7 @@ export function readFile(file, first, last, budget, clipped = () => {}, observe)
     size += line.length + 10
     if (number > 60 || size > budget) short = null
     if (short) short.push(number + ': ' + line)
-    const label = number + ': ' + clip(line, 0, 180)
+    const label = number + ': ' + excerpt(line, 0, 180).text
     if (number <= 6) heads.push(label)
     else {
       tail.push(label)
@@ -15467,7 +15553,8 @@ export function readFile(file, first, last, budget, clipped = () => {}, observe)
     }
   }
   if (short) return [title + '  ·  ' + count + ' 行', ...short]
-  const info = title + '  ·  共 ' + count + ' 行。用 read 文件 起始行 结束行 查看局部。'
+  clipped()
+  const info = title + '  ·  共 ' + count + ' 行。用 read 文件:行:列 或 find 关键词 --in 文件 定位。'
   if (!symbols) return [info, '未识别声明，以下仅显示首尾片段。', ...heads, '…', ...tail]
   return [info, '识别到 ' + symbols + ' 个声明或标题候选，行号以原文件为准。',
     ...outline.slice(0, 22), ...(symbols > 30 ? ['… 省略 ' + (symbols - 30) + ' 项'] : []), ...outline.slice(22)]
@@ -15485,21 +15572,33 @@ function classify(line, index, needle) {
 
 // One pass per candidate. Keep at most three bounded windows; nearby matches
 // share their line objects, and are merged at display time.
-export function searchFile(file, needle, radius, reading = false) {
+export function searchFile(file, needle, radius, readBudget = 0) {
   const best = [], recent = []
   const digest = createHash('sha256')
   let count = 0, i = 0, repeated = false
   for (const text of contents(file, digest)) {
     const lower = text.toLowerCase()
-    const index = lower.indexOf(needle)
-    const shown = clip(text, index, reading ? 2048 : 300)
-    const row = { number: ++i, text: shown, hit: index >= 0, clipped: shown !== text }
+    const match = lower.indexOf(needle)
+    const index = displayIndex(text, lower, match)
+    // A unique read needs the entire masked target (including any hidden
+    // field outside the window). Keep only one such line, never a file.
+    const width = readBudget || 300
+    const shown = text.length <= width || (readBudget && !count && match >= 0)
+      ? text : excerpt(text, index, width).text
+    const row = { number: ++i, text: shown, hit: index >= 0, clipped: shown !== text, column: index + 1 }
     if (row.hit) {
-      if (lower.indexOf(needle, index + 1) >= 0) repeated = true
+      let next = lower.indexOf(needle, match + 1)
+      if (next >= 0) repeated = true
+      const extra = []
+      while (next >= 0 && extra.length < 2 && (readBudget || row.clipped)) {
+        extra.push(displayIndex(text, lower, next) + 1)
+        next = lower.indexOf(needle, next + 1)
+      }
+      row.extra = extra
       count++
       const [role, rank] = classify(text, index, needle)
       if (best.length < 3 || rank > best.at(-1).rank) {
-        best.push({ role, rank, at: i, rows: recent.slice() })
+        best.push({ role, rank, at: i, column: row.column, extra, rows: recent.slice() })
         best.sort((a, b) => b.rank - a.rank || a.at - b.at)
         if (best.length > 3) best.pop()
       }
@@ -15508,6 +15607,6 @@ export function searchFile(file, needle, radius, reading = false) {
     recent.push(row)
     if (recent.length > radius) recent.shift()
   }
-  const version = reading ? versionOf(file, digest.copy()) : undefined
+  const version = readBudget ? versionOf(file, digest.copy()) : undefined
   return { count, best, repeated, version, digest: digest.digest('hex') }
 }
