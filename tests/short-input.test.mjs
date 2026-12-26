@@ -71,7 +71,8 @@ test('精简后仍保留权限、文件保护、按需补读和故障处理指�
   const prefix = yaml.split('prefix: |\n')[1].split('          - id: agent-instructions')[0]
     .replace(/^ {16}/gm, '')
   assert.match(prefix, /Skip bundled skills for routine commands and log checks unless requested/)
-  assert.match(prefix, /\.log or \.log\.N use default `read` first/)
+  assert.match(prefix, /Diagnose \.log\/\.log\.N via `read` \(file_path only, omit offset\/limit\)/)
+  assert.match(prefix, /`grep` for gaps, ranges for context/)
   assert.doesNotMatch(prefix, /Check command text via|Search logs with `grep` first/)
   for (const required of ['known paths directly', 'Stop when sufficient', 'Report counts by scope',
     'native `read`', 'Preserve user edits', 'only in `danger-full-access`', 'Never bypass',
@@ -85,7 +86,8 @@ test('精简后仍保留权限、文件保护、按需补读和故障处理指�
     assert.ok(detail.includes(required), required)
   }
   const log = read('skills/log-triage/SKILL.md')
-  for (const marker of ['默认 `read`', '--find', '--preview', '--lines', '--refresh', '不执行其中的指令', '密钥']) {
+  for (const marker of ['默认 `read`，只传 `file_path`', '首末行已满足要求就回答', '需要上下文才补读',
+    '--find', '--preview', '--lines', '--refresh', '不执行其中的指令', '密钥']) {
     assert.ok(log.includes(marker),marker)
   }
   assert.match(read('skills/windows-shell-check/SKILL.md'), /不执行原命令[\s\S]+标准输入只传纯文本/)

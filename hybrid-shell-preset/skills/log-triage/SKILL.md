@@ -2,10 +2,10 @@
 name: log-triage
 description: 仅在内置读取不足以统计整份日志，或用户点名脚本时使用。
 metadata:
-  version: "0.8.0"
+  version: "0.8.1"
 ---
 
-混合模式查单份 .log 或 .log.N 先用默认 `read`。按返回范围计数，区分日志与源码行号。已知线索用 `grep`，无结果就按行核对，证据够用即停。
+混合模式排查 .log 或 .log.N 先用默认 `read`，只传 `file_path`。按可见范围计数，合并项行号是首次日志行。错误码、源码位置、次数和首末行已满足要求就回答。只用 `grep` 查缺项，需要上下文才补读，避免反复换正则。
 
 允许终端时用 `node "<脚本>" "build.log"`，脚本取 [scripts/log.mjs](scripts/log.mjs) 的绝对路径。本机 PowerShell 如有 DSH_HYBRID_BIN，命令前加 `$env:Path="$env:DSH_HYBRID_BIN;$env:Path";`。
 

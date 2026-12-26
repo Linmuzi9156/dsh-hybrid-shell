@@ -2,9 +2,9 @@
 
 给 Windows 版 DeepSeek Harness（DSH）增加一个「混合 Shell」预设。在一个对话中按权限选择 PowerShell 或 Git Bash，修改文件前核对版本，查看长日志时先看摘要。
 
-**插件 v1.14.0** · Windows 桌面版 · 已在 DSH `0.3.0-rc.5` 上完成离线验证 · 社区项目
+**插件 v1.14.1** · Windows 桌面版 · 已在 DSH `0.3.0-rc.5` 上完成离线验证 · 社区项目
 
-[下载 Windows 版](https://github.com/Linmuzi9156/dsh-hybrid-shell/releases/download/v1.14.0/dsh-hybrid-shell-v1.14.0-windows.zip) · [所有版本](https://github.com/Linmuzi9156/dsh-hybrid-shell/releases) · [查看插件源码](hybrid-shell-preset/)
+[下载 Windows 版](https://github.com/Linmuzi9156/dsh-hybrid-shell/releases/download/v1.14.1/dsh-hybrid-shell-v1.14.1-windows.zip) · [所有版本](https://github.com/Linmuzi9156/dsh-hybrid-shell/releases) · [查看插件源码](hybrid-shell-preset/)
 
 ## 安装
 

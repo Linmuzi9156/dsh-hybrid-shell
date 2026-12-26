@@ -54,7 +54,8 @@ export function diagnosticKey(line) {
 function excerpt(line, pos) {
   const start = Math.max(0, Math.min(pos - 140, line.length - 400))
   const end = Math.min(line.length, start + 400)
-  return (start ? '…' : '') + line.slice(start, end) + (end < line.length ? '…' : '')
+  return { text: (start ? '…' : '') + line.slice(start, end) + (end < line.length ? '…' : ''),
+    clipped: start > 0 || end < line.length }
 }
 
 // Keep bounded state independent of file size. Only a strictly stronger clue
@@ -83,12 +84,18 @@ class Groups {
       if (rank <= victim[1].rank) return
       this.rows.delete(victim[0])
     }
-    const row = { number, text: excerpt(line, pos), rank, frame, count: 1, last: number }
+    const row = { number, ...excerpt(line, pos), rank, frame, count: 1, last: number }
     this.rows.set(key, row)
   }
 }
 
 export function search(source, keyword) {
+  return diagnosticReport(source, keyword).text
+}
+
+// Derive display decisions from groups. A log line can itself end with
+// text that resembles a counter or an omission marker.
+export function diagnosticReport(source, keyword) {
   const matches = new Groups(10)
   const warnings = new Groups(4)
   const needle = keyword?.toLowerCase()
@@ -109,13 +116,13 @@ export function search(source, keyword) {
     // messages in different files must stay separate.
     if (pending) {
       if (!pending.frame && stackFrame.test(line)) {
-        pending.frame = { number: total, text: excerpt(line, line.length) }
+        pending.frame = { number: total, ...excerpt(line, line.length) }
       }
       record(pending)
       pending = undefined
     }
     if (pythonFrame.test(line)) {
-      frame = { number: total, text: excerpt(line, line.length) }
+      frame = { number: total, ...excerpt(line, line.length) }
       continue
     }
     if (frame && total - frame.number > 4) frame = undefined
@@ -140,5 +147,6 @@ export function search(source, keyword) {
     rows.set(number, text + repeat)
   }
   for (const [i, line] of [...rows].sort(([a], [b]) => a - b)) result.push(i + ': ' + line)
-  return result.join('\n')
+  return { text: result.join('\n'), omitted, repeated: groups.some(row => row.count > 1),
+    clipped: groups.some(row => row.clipped || row.frame?.clipped) }
 }

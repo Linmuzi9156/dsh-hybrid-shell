@@ -90,6 +90,8 @@ const steps = [
   { name: 'read', args: { file_path: upload, offset: 621, limit: 24 } },
   { name: 'grep', args: { pattern: 'NO_SUCH_DIAGNOSTIC', path: upload } },
   { name: 'grep', args: { pattern: 'INFO uploading', path: upload } },
+  read({file_path:upload,limit:40}),
+  read({file_path:upload,offset:1,limit:40}),
 ]
 
 export async function checkPrivacy({ ctx, load, mount, preset, control }) {
@@ -152,7 +154,7 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
 
   // The control establishes that each call would actually include a canary.
   const original = await run(control.id)
-  assert.ok(original.slice(0, -2).every(text => text.includes('MockHidden')))
+  assert.ok(original.slice(0, -4).every(text => text.includes('MockHidden')))
   assert.ok(original[1].includes('MockHiddenUser') && original[1].includes('line truncated'))
   assert.ok(!original[2].includes('MockHiddenSplit') && original[2].includes('MockHiddenTail'))
   assert.equal(original[4].match(/ETIMEDOUT/g)?.length, 40)
@@ -160,7 +162,7 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
   assert.ok(original[9].includes('250 of 251 matches'))
 
   const [key, hits, range, pending, summary, exact, mixed, first, tail, bulk, json, stream, wrap, extra,
-    splitRow, splitHits, splitFull, errors, folded, grouped, preview, explicit, empty, broad] = await run(preset.id)
+    splitRow, splitHits, splitFull, errors, folded, grouped, preview, explicit, empty, broad, sample, range40] = await run(preset.id)
   assert.deepEqual(results.map(r => r.callId), steps.map((_, i) => 'call-' + (i + 1)))
   for (const result of results) {
     assert.ok(result.projected, result.callId + ' 缺少工具值或展示数据')
@@ -205,19 +207,26 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
     assert.match(text, /987: FATAL QUOTA_LOCKED at src\/bucket.ts:91/)
     assert.ok(text.includes('【已隐藏】'))
   }
-  assert.equal(results.at(-5).matches, 25)
-  assert.equal(results.at(-1).matches, 1174)
+  assert.match(preview,/文件末尾.*首次.*足够.*回答/)
+  assert.match(grouped,/本次匹配.*首次.*足够.*回答/)
+  assert.ok(sample.startsWith(range40 + '\n') && sample.includes('默认 read 只传 file_path'))
+  assert.equal((range40.match(/INFO uploading item /g) ?? []).length,40)
+  assert.ok(range40.includes('Use offset=41 to continue') && !range40.includes('默认 read'))
+  assert.ok(!sample.includes('EPIPE') && !sample.includes('QUOTA_LOCKED'))
+  assert.ok(!original.at(-2).includes('默认 read') && original.at(-2) === original.at(-1))
+  assert.equal(results.at(-7).matches, 25)
+  assert.equal(results.at(-3).matches, 1174)
   assert.equal(explicit.match(/EPIPE/g)?.length, 24)
-  assert.equal(original.at(-5).match(/EPIPE/g)?.length, 24)
-  assert.equal(original.at(-2), 'No matches found')
+  assert.equal(original.at(-7).match(/EPIPE/g)?.length, 24)
+  assert.equal(original.at(-4), 'No matches found')
   assert.match(empty, /^No matches found\n.*read/)
   assert.match(broad, /Found 250 of 1174 matches/)
   assert.match(broad, /Line 251: INFO uploading item 251\/1200/)
   assert.match(broad, /默认 read/)
   assert.match(broad, /Full grep result stored at|complete result could not be saved/)
-  assert.ok(grouped.length < original.at(-5).length / 3 && broad.length < original.at(-1).length / 5)
+  assert.ok(grouped.length < original.at(-7).length / 3 && broad.length < original.at(-3).length / 5)
   console.log('通过：日志搜索在模型请求中保留 24 次重试及首末行，指定范围可核对。对照预设与混合模式的定向搜索 ' +
-    original.at(-5).length + ' → ' + grouped.length + ' 字符，进度搜索 ' + original.at(-1).length +
+    original.at(-7).length + ' → ' + grouped.length + ' 字符，进度搜索 ' + original.at(-3).length +
     ' → ' + broad.length + ' 字符，默认读摘要 ' + preview.length + ' 字符。')
   console.log('通过：JSONL、NDJSON 和 .log.txt 的读取、指定行和混合搜索未出现虚构敏感值。')
   console.log('通过：混合模式默认读、分段读、跨文件及 251 条匹配搜索均已核对。模型请求、工具值和展示数据未出现虚构敏感值。40 次重试合并后保留首末行，原文件和对照预设保持原样。')

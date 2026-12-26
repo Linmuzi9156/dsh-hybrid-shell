@@ -1,5 +1,5 @@
 import { compactLogPreview, logWindow, progressEnd } from './log-preview.js'
-import { diagnosticKey, search } from './native/diagnostics.mjs'
+import { diagnosticKey, diagnosticReport } from './native/diagnostics.mjs'
 
 export const inject = ['agentPresets', 'tools']
 
@@ -66,7 +66,7 @@ function foldedHits(rows, matches) {
     } else shown.push(...rows.slice(i, end))
     i = end - 1
   }
-  return { shown, progress }
+  return { shown, progress, diagnosticsOnly: keys.every(Boolean) }
 }
 
 // Called by the local Hybrid tool adapter at finalization, after native
@@ -82,30 +82,31 @@ export function logSearchContent(exec, result, content) {
   const { text } = content[0]
   if (!matches.length) {
     if (text !== 'No matches found' || !(explicitLog(args.path) || explicitLog(args.include))) return content
-    return [...content, { type: 'text', text: '若仍需排查，用默认 read 查看日志预览，避免反复换正则。' }]
+    return [...content, { type: 'text', text: '若仍缺线索，用默认 read，只传 file_path，避免反复换正则。' }]
   }
   if (matches.length < 3 || !logPath(matches[0]?.path)) return content
   const page = searchPage(matches, text)
   if (!page) return content
-  const { shown, progress } = foldedHits(page.rows, matches)
+  const { shown, progress, diagnosticsOnly } = foldedHits(page.rows, matches)
   if (shown.length === page.rows.length && !page.footer) return content
-  const hint = progress || page.footer
-    ? '\n若仍需排查，用默认 read 查看日志预览，避免重复搜索。'
-    : '\n按本页可见内容合并，核对用 read 指定行。'
+  // All visible matches, not all lines of the source. A partial result must
+  // never look like a whole-file count, even if its first group is large.
+  let hint = '\n按本页可见内容合并，合并项行号为首次。'
+  if (page.footer) hint = '\n仅统计本页。若需查缺项，默认 read 只传 file_path。'
+  else if (progress) hint = '\n若仍缺故障线索，默认 read 只传 file_path。'
+  else if (diagnosticsOnly) hint = '\n本次匹配中，合并项行号为首次。信息足够即回答。'
   return [{ ...content[0], text: page.header + shown.join('\n') + hint + page.footer }]
 }
 
-function defaultLogRead(exec, result) {
+function firstLogRead(exec, result) {
   const args = exec.arguments
   const value = result.value
   return exec.name === 'read' && exec.parent === undefined && !result.isError &&
     exec.host === undefined && exec.environment === undefined && args?.host === undefined && args?.environment === undefined &&
-    typeof args?.file_path === 'string' && /\.log(?:\.\d+)?$/i.test(args.file_path) &&
-    !Object.hasOwn(args, 'offset') && !Object.hasOwn(args, 'limit') &&
-    typeof value?.path === 'string' && /\.log(?:\.\d+)?$/i.test(value.path) &&
+    logPath(args?.file_path) && !Object.hasOwn(args, 'offset') && logPath(value?.path) &&
     value.offset === 1 && Array.isArray(value.lines) && Number.isSafeInteger(value.totalLines) &&
     value.totalLines >= value.lines.length &&
-    result.content?.length === 1 && result.content[0]?.type === 'text'
+    Array.isArray(result.content) && result.content.length === 1 && result.content[0]?.type === 'text'
 }
 
 // Keep the progress formatter intact. Native file lines are numbered.
@@ -122,22 +123,29 @@ function progressPage(text) {
     })
 }
 
-// Only summarize repeated or overflowing diagnostic groups. The shared
-// formatter reports positions relative to the start of this native window.
-// Keep DSH's own envelope and continuation marker for later range reads.
-function preview(text, { path, lines, totalLines }) {
-  if (typeof text !== 'string' || lines.length < 2) return text
+// Check the displayed window against the already-filtered rows. A hint must
+// not depend on hidden rows, a clipped source value or an unknown format.
+function verifiedPage(text, { path, lines, totalLines }) {
+  if (typeof text !== 'string' || lines.length < 2) return
   const page = text.split('\n')
   const window = logWindow(page, totalLines)
   if (!window || page[0] !== '<path>' + path + '</path>' || window.lines.length !== lines.length ||
       !lines.every((row, i) => row?.number === i + 1 && typeof row.text === 'string' &&
-        window.lines[i] === row.number + ': ' + row.text)) return text
-  const report = search(lines.map(line => line.text))
-  if (!/（共 \d+ 次，末次第 \d+ 行）$|^另有 \d+ 行未展示。/m.test(report)) return progressPage(text)
-  const body = report.replace('可用 --find 缩小范围。', '可用 grep 缩小范围。')
-  const end = window.end && !lines.some(row => /\(line truncated(?: to \d+ chars)?\)$/.test(row.text))
-  const scope = end ? '已读至文件末尾，按可见内容统计' : '仅统计本页可见内容'
-  return [...page.slice(0, 3), '（' + scope + '。补读用 offset 和 limit。）', body, ...page.slice(-3)].join('\n')
+        window.lines[i] === row.number + ': ' + row.text)) return
+  return { page, window }
+}
+
+function preview(text, lines, { page, window }) {
+  const report = diagnosticReport(lines.map(line => line.text))
+  if (!report.repeated && !report.omitted) return progressPage(text)
+  const body = report.omitted ? report.text.replace('可用 --find 缩小范围。', '可用 grep 缩小范围。') : report.text
+  const partial = !window.end || lines.some(row => /\(line truncated(?: to \d+ chars)?\)$/.test(row.text))
+  let scope = '已读至文件末尾。按可见内容合并，行号为首次。信息足够即回答。'
+  if (partial) scope = '仅统计本页可见内容。缺项按需补读，保留脱敏。'
+  else if (lines.some(row => row.text.trim() === '【已隐藏】')) scope = '已读至文件末尾，隐藏行未展示。仅统计可见内容。'
+  else if (report.clipped) scope = '已读至文件末尾，部分线索截短。按需补读对应行。'
+  else if (report.omitted) scope = '已读至文件末尾，部分线索未展示。'
+  return [...page.slice(0, 3), '（' + scope + '）', body, ...page.slice(-3)].join('\n')
 }
 
 // Privacy filtering runs at dispatch. Summarize only the already filtered
@@ -147,7 +155,7 @@ export function apply(ctx) {
     const decision = await next()
     if (decision.kind !== 'accept' || Object.hasOwn(decision, 'content') ||
         Object.hasOwn(decision, 'value') || exec.signal?.aborted ||
-        !exec.agent?.ctx || !defaultLogRead(exec, result)) return decision
+        !exec.agent?.ctx || !firstLogRead(exec, result)) return decision
 
     try {
       if (ctx.agentPresets.composedPreset(exec.agent.ctx) !== 'hybrid') return decision
@@ -155,7 +163,19 @@ export function apply(ctx) {
       return decision
     }
     const block = result.content[0]
-    const text = preview(block.text, result.value)
+    const verified = verifiedPage(block.text, result.value)
+    if (!verified) return decision
+    if (Object.hasOwn(exec.arguments, 'limit')) {
+      // A bounded first sample can contain only progress. Keep every
+      // requested row and the native continuation verbatim. Never widen it.
+      const { limit } = exec.arguments
+      const { page, window } = verified
+      if (limit !== window.lines.length || limit < 10 || !page.at(-2).startsWith('(Showing lines ') ||
+          progressEnd(window.lines, 0) !== limit) return decision
+      return { ...decision, content: [block, { type: 'text',
+        text: '本段仅有进度。排障用默认 read 只传 file_path。' }] }
+    }
+    const text = preview(block.text, result.value.lines, verified)
     return text === block.text ? decision : { ...decision, content: [{ ...block, text }] }
   })
 }

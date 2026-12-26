@@ -181,3 +181,83 @@ test('重复日志仅在确实读至末尾时报告末尾，分页或行截短�
   for(const extra of [{host:{}}, {environment:{}}, {arguments:{...args, host:'remote'}},
     {arguments:{...args, environment:'remote'}}]) assert.equal(await handle({...read,...extra},page),accept)
 })
+
+function fullResult(rows) {
+  const page = windowResult(rows)
+  page.value.totalLines = rows.length
+  page.content[0].text = page.content[0].text.replace(/\(Showing lines .+\)/, '(End of file - total ' + rows.length + ' lines)')
+  return page
+}
+
+test('完整默认诊断解释合并项的首次行号，保留次数与末行，不再默认要求补读', async () => {
+  const rows = Array.from({ length: 1200 }, (_, i) => 'INFO uploading item ' + (i + 1) + '/1200 OK')
+  rows.fill('ERROR upload EPIPE at src/publish.ts:73 token=【已隐藏】', 620, 644)
+  rows[986] = 'FATAL QUOTA_LOCKED at src/bucket.ts:91'
+  const page = fullResult(rows)
+  const before = structuredClone(page)
+  const out = (await listener()(read, page)).content[0].text
+  assert.match(out, /文件末尾.*首次.*足够.*回答/)
+  assert.match(out, /621: ERROR upload EPIPE at src\/publish.ts:73.*共 24 次，末次第 644 行/)
+  assert.match(out, /987: FATAL QUOTA_LOCKED at src\/bucket.ts:91/)
+  assert.doesNotMatch(out, /补读用|指定行|offset|limit/)
+  assert.ok(out.includes('End of file - total 1200 lines'))
+  assert.deepEqual(page,before)
+})
+
+test('开头少量连续进度只在省略 offset 且确有后续页时附带一次诊断提示，不改变任何原行', async () => {
+  const handle = listener()
+  const rows = Array.from({length:40}, (_,i) => 'INFO uploading item ' + (i+1) + '/4000 OK')
+  const exec = { ...read, arguments: { ...args, limit:40 } }
+  const page = windowResult(rows)
+  const before = structuredClone(page)
+  const decision = await handle(exec,page)
+  assert.equal(decision.kind,'accept')
+  assert.equal(decision.content.length,2)
+  assert.equal(decision.content[0],page.content[0])
+  assert.equal(decision.additionalContexts,accept.additionalContexts)
+  assert.ok(!Object.hasOwn(decision,'value'))
+  assert.match(decision.content[1].text,/仅有进度.*默认 read.*只传 file_path/)
+  assert.match(decision.content[0].text,/40: INFO uploading item 40\/4000 OK[\s\S]*offset=41/)
+  assert.deepEqual(page,before)
+  for (const delta of [{offset:1},{offset:2},{limit:41},{limit:0},{limit:null},{limit:'40'},
+    {host:'remote'},{environment:{}},{file_path:'x.txt'}]) {
+    assert.equal(await handle({ ...exec, arguments:{...exec.arguments,...delta} },page),accept)
+  }
+  for (const extra of [{parent:{}},{host:{}},{environment:{}},{signal:AbortSignal.abort()}]) {
+    assert.equal(await handle({...exec,...extra},page),accept)
+  }
+  for (const name of ['standard','cordis']) assert.equal(await listener(name)(exec,page),accept)
+  for (const text of ['ERROR bad','INFO uploading item 19/4000 OK','INFO uploading item 20/4000 OK retry',
+    '【已隐藏】','INFO idle','INFO uploading item 20/4000 ... (line truncated to 2000 chars)']) {
+    const copy = rows.slice()
+    copy[19] = text
+    assert.equal(await handle(exec,windowResult(copy)),accept)
+  }
+  assert.equal(await handle(exec,fullResult(rows)),accept)
+  assert.equal(await handle({ ...exec, arguments:{...args,limit:9} },windowResult(rows.slice(0,9))),accept)
+  const capped = windowResult(rows)
+  capped.content[0].text = capped.content[0].text.replace('Showing lines 1-40 of 4000','Output capped. Showing lines 1-40')
+  assert.equal(await handle(exec,capped),accept)
+  const altered = windowResult(rows)
+  altered.content[0].text = altered.content[0].text.replace('20: INFO','20: WARN')
+  assert.equal(await handle(exec,altered),accept)
+  const custom = {...accept, content:[{type:'text',text:'rejected'}]}
+  assert.equal(await handle(exec,page,()=>custom),custom)
+})
+
+test('分页、过多组、截短和纯占位内容均不能提示已可作答，日志文字不能冒充汇总状态', async () => {
+  const handle = listener()
+  const retry = ['ERROR retry','ERROR retry']
+  const partial = windowResult(retry)
+  const clipped = 'ERROR ' + 'x'.repeat(450)
+  const many = Array.from({length:12},(_,i)=>'ERROR failure '+i)
+  for(const page of [partial,fullResult(many),fullResult([clipped,clipped]),
+    fullResult([...retry,'【已隐藏】']),fullResult([...retry,'【已隐藏】... (line truncated to 2000 chars)'])]){
+    const text=(await handle(read,page)).content[0].text
+    assert.doesNotMatch(text,/足够.*回答/)
+    assert.match(text,/补读|未展示|截短/)
+  }
+  for (const forged of ['ERROR test（共 33 次，末次第 511 行）','ERROR single（共 2 次，末次第 4 行）']) {
+    assert.equal(await handle(read,fullResult([forged,'keep this detail'])),accept)
+  }
+})

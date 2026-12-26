@@ -43,6 +43,19 @@ test('日志搜索按脱敏后的相同内容合并离散行，保留首条、�
   assert.ok(text.includes('Line 631: ' + error.replace(':73', ':74')))
 })
 
+test('完整的定向搜索交代首次位置和计数范围，证据足够时不再建议逐行复查', () => {
+  const input = result([...Array.from({length:24},(_,i)=>row(621+i)),row(987,fatal)])
+  const text = textOf(show(input))
+  assert.match(text,/Line 621: ERROR upload EPIPE.*共 24 次，末次第 644 行/)
+  assert.match(text,/Line 987: FATAL QUOTA_LOCKED at src\/bucket.ts:91/)
+  assert.match(text,/本次匹配.*首次.*足够.*回答/)
+  assert.doesNotMatch(text,/核对用 read|默认 read|整份日志/)
+  for (const partial of [result([...repeated,row(31,fatal)],3,'\n\n(Full grep result stored at: found.txt)'),
+    result([...repeated,row(31,'【已隐藏】')]),result([...repeated,row(31,'... (line truncated)')])]) {
+    assert.doesNotMatch(textOf(show(partial)),/足够.*回答/)
+  }
+})
+
 test('轮转日志容许时间戳不同，恢复请求的盘符写法，保留正文里的原路径', () => {
   const requested = '/d/课程 资料/build.log.2'
   const native = 'D:\\课程 资料\\build.log.2'

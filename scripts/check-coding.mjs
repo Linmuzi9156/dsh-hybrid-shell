@@ -87,8 +87,8 @@ async function run(project, checkShell) {
     for (const marker of [
       'coursework', '`grep`', '`read`', '`edit`', '`write`', 'trusted DSH_HOME/skills',
       'reuse a current native `read`', 'Preserve user edits', 'Reread on conflicts',
-      'default `read` first', 'Report counts by scope', 'Check permissions including jobs',
-      'Skip bundled skills for routine commands and log checks unless requested', 'instead of retrying regexes',
+      'Diagnose .log/.log.N via `read` (file_path only, omit offset/limit)', 'Report counts by scope', 'Check permissions including jobs',
+      'Skip bundled skills for routine commands and log checks unless requested', '`grep` for gaps, ranges for context',
       'Use known paths directly', 'Stop when sufficient', 'Follow project rules',
       'only in `danger-full-access`', 'Never bypass denials or file checks', 'Never restore secrets',
     ]) assert.ok(prefix.includes(marker), `助手指引缺少 ${marker}`)

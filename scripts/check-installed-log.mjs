@@ -73,11 +73,12 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
     assert.equal(leaked, false, '外部项目技能调用出现虚构敏感值')
     assert.equal(outputs.length, steps.length)
     for (const clue of ['Skip bundled skills for routine commands and log checks unless requested',
-      '仅排查混合模式', '仅静态检查命令', '仅在内置读取不足', '仅用于跨文件追踪', 'default `read` first']) {
+      '仅排查混合模式', '仅静态检查命令', '仅在内置读取不足', '仅用于跨文件追踪', 'file_path only, omit offset/limit']) {
       assert.ok(instructions.includes(clue), '首次请求缺少技能选择提示 ' + clue)
     }
     assert.ok(!instructions.includes('$env:Path="$env:DSH_HYBRID_BIN;'))
     assert.ok(outputs[0].includes('$env:Path="$env:DSH_HYBRID_BIN;') && outputs[0].includes('--refresh'))
+    assert.ok(outputs[0].includes('只传 `file_path`') && outputs[0].includes('首末行已满足要求就回答'))
     console.log('通过：首次请求包含四项技能的适用范围，普通日志先读预览。脚本启动方法在指定技能时可见。')
     const base = outputs[0].match(/Base directory for this skill: (.+)/)?.[1]
     assert.ok(base && relative(base, dir) === '', '需从 DSH 用户技能目录发现 log-triage')
