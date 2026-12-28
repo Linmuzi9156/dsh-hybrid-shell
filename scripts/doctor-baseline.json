@@ -1,7 +1,8 @@
 {
-  "version": "0.3.0-rc.5",
+  "version": "0.4.0-rc.1",
   "official": {
     "persona": "b89a6dd243ac53f0996dcd7f",
+    "progress-updates": "d949e016a4c198679cef2895",
     "agent-instructions": "6ffed27702cb03a7ecf3a445",
     "time-context": "f48c825bce85ca38cf84b194",
     "tool-bash": "dad2468c7997ebe8495dad71",
@@ -14,7 +15,9 @@
     "tool-goal": "f331442ca6239485be2b85f2",
     "planning": "072be697b77d4eee0093cc18",
     "compaction": "9f0b874a6a50803c27dd8bfa",
-    "delegation": "4b81515b9184db7cedceba06",
+    "tool-subagent-control": "66e10d6534f43bc2016d02b5",
+    "tool-subagent": "b1e7781aa8eca6af9dba10a2",
+    "tool-subagent-fork": "05dfdb262e43427464bc12d3",
     "tool-ask-user": "2a7f69ee1c577a6808668846",
     "tool-todo": "71379674a2f312162a9fac16",
     "tool-web": "038d07119939ef5e486b5fab",

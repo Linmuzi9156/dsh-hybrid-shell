@@ -43,7 +43,7 @@ test('只缩短逐字核对的搜索说明，工具参数、排序、上限和�
 test('常驻指引只留选择条件，技能目录明确单页日志、常规命令和已知文件无需预加载', () => {
   const read = file => readFileSync(new URL('../hybrid-shell-preset/' + file, import.meta.url),'utf8')
   const prefix = read('cordis.patch.yml').replaceAll('\r\n','\n').split('prefix: |\n')[1]
-    .split('          - id: agent-instructions')[0].replace(/^ {16}/gm, '')
+    .split(/^          - id: /m)[0].replace(/^ {16}/gm, '')
   assert.ok(prefix.length <= 800)
   assert.doesNotMatch(prefix,/DSH_HYBRID_BIN|--refresh|windows-shell-check|win-native-boundaries|project-navigator/)
   const cases = [
@@ -68,7 +68,7 @@ test('常驻指引只留选择条件，技能目录明确单页日志、常规�
 test('精简后仍保留权限、文件保护、按需补读和故障处理指引', () => {
   const read = file => readFileSync(new URL('../hybrid-shell-preset/' + file, import.meta.url), 'utf8')
   const yaml = read('cordis.patch.yml').replaceAll('\r\n', '\n')
-  const prefix = yaml.split('prefix: |\n')[1].split('          - id: agent-instructions')[0]
+  const prefix = yaml.split('prefix: |\n')[1].split(/^          - id: /m)[0]
     .replace(/^ {16}/gm, '')
   assert.match(prefix, /Skip bundled skills for routine commands and log checks unless requested/)
   assert.match(prefix, /Diagnose \.log\/\.log\.N via `read` \(file_path only, omit offset\/limit\)/)

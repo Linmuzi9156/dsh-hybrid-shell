@@ -126,7 +126,7 @@ function main(args) {
   const checks = [...checkLinks({ bundle, home }), bash, pwsh,
     ...desktop.filter(row => !['bash', 'pwsh'].includes(row.id))]
   if (probe) {
-    const ready = ['plugin', 'profile', 'guards', 'windows-compat', 'pwsh'].every(id =>
+    const ready = ['plugin', 'profile', 'preset-modules', 'guards', 'windows-compat', 'pwsh'].every(id =>
       checks.some(item => item.id === id && item.status === 'ok'))
     if (ready && pwsh.program) {
       if (!args.includes('--json')) console.log('正在独立临时项目中实测 PowerShell 版本与中文输出…')

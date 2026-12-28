@@ -114,6 +114,41 @@ export function checkLocalSkills(rows, bundle) {
   return { ...item, status: 'ok', detail: '三项技能的本地文件、指纹和会话入口完整，配置未启用旧版自动同步。' }
 }
 
+// Check the effective desktop tree, including nested groups that the
+// focused tool fixtures omit. Resolve only host packages. Never execute
+// expressions or import user plugins while inspecting a live profile.
+export function checkPresetModules(rows, resolveModule) {
+  const title = { id: 'preset-modules', title: '混合预设组件' }
+  const preset = rows.find(row => row.id === 'preset-hybrid')
+  const plugins = preset?.config?.plugins
+  if (!Array.isArray(plugins) || !plugins.length || preset.disabled === true) {
+    return { ...title, status: 'error', detail: '未找到启用的混合预设组件清单。', fix: '检查混合预设和桌面覆盖设置。' }
+  }
+  const required = new Map()
+  function collect(entries, conditional) {
+    for (const row of entries) {
+      if (!row || row.disabled === true) continue
+      const dynamic = conditional || (row.disabled !== undefined && row.disabled !== false)
+      if (typeof row.name === 'string' && /^@deepseek-ai\/dsh-[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(row.name)) {
+        required.set(row.name, !!required.get(row.name) || !dynamic)
+      }
+      if (row.group === true && Array.isArray(row.config)) collect(row.config, dynamic)
+    }
+  }
+  collect(plugins, false)
+  const missing = []
+  for (const name of required.keys()) {
+    try { resolveModule(name) } catch { missing.push(name) }
+  }
+  if (missing.length) {
+    return { ...title, status: missing.some(name => required.get(name)) ? 'error' : 'warn',
+      detail: '桌面版缺少混合预设引用的组件 ' + missing.join('、') + '。新会话可能无法启动。',
+      fix: '核对插件与 DSH 版本。可暂用标准模式，升级插件后完全退出并重启 DSH。' }
+  }
+  return { ...title, status: required.size ? 'ok' : 'warn',
+    detail: '静态核对了 ' + required.size + ' 个 DSH 组件包及子路径。完整会话启动由离线验收检查。' }
+}
+
 export function checkSettings(rows, bundle, resolveModule) {
   const find = id => rows.find(row => row.id === id)
   const registry = find('agent-preset-registry')
@@ -252,7 +287,8 @@ async function inspect(home, bundle, probe) {
         runtime.fix = '检查 DSH 安装版本，运行带 --installed 的离线实测。'
       }
     }
-    results.push(...settings, checkLocalSkills(rows, bundle), ...await checkAdapters(rows, profile, app, probe))
+    results.push(checkPresetModules(rows, app.resolve), ...settings, checkLocalSkills(rows, bundle),
+      ...await checkAdapters(rows, profile, app, probe))
   } catch {
     results.push({ id: 'settings', status: 'error', title: '桌面配置', detail: `${location} 无法读取或不兼容，无法确认保护开关。`,
       fix: '核对上面标出的配置或插件包，确认文件完整且版本兼容。' })

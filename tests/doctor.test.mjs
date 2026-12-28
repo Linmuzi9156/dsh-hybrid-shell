@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempDisposableSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkShells, summarize } from '../scripts/doctor.mjs'
-import { checkBashInstall, checkSettings } from '../scripts/doctor-desktop.mjs'
+import { checkBashInstall, checkSettings, checkPresetModules } from '../scripts/doctor-desktop.mjs'
 import { alignShells, compare, comparePresets, snapshot } from '../scripts/doctor-presets.mjs'
 
 function temporary(t) {
@@ -102,6 +102,47 @@ test('缺失、重复或含冲突 ID 的配置不能静默通过', () => {
   assert.throws(() => snapshot([{}]))
   assert.throws(() => snapshot([{ id: 'tool' }, { id: 'tool' }]))
   assert.throws(() => alignShells(snapshot([{ id: 'shell-bash' }, { id: 'tool-bash' }])))
+})
+
+test('旧工作流组件即使藏在预设组里也必须报告，保留其他模式和用户路径的隔离', () => {
+  const group = { group:true, name:'cordis:group', config:[
+    { name:'@deepseek-ai/dsh-tool-subagent' }, { name:'@deepseek-ai/dsh-workflow-ptc' },
+    { name:'@deepseek-ai/dsh-tool-workflow' },
+  ] }
+  const rows = [
+    { id:'preset-other', config:{ plugins:[{name:'@deepseek-ai/dsh-other'}] } },
+    { id:'preset-hybrid', config:{ plugins:[group, {name:'./user-file'}, {name:'@local/dsh-hybrid-shell/tools'}] } },
+  ]
+  const seen = []
+  const check = () => checkPresetModules(rows, name => {
+    seen.push(name)
+    if (name.includes('workflow')) throw new Error('private path')
+  })
+  const failed = check()
+  assert.equal(failed.status,'error')
+  assert.match(failed.detail,/dsh-workflow-ptc/)
+  assert.match(failed.detail,/dsh-tool-workflow/)
+  assert.doesNotMatch(failed.detail,/private path/)
+  assert.deepEqual(seen, group.config.map(r=>r.name))
+  group.disabled = true
+  rows[1].config.plugins.push({name:'@deepseek-ai/dsh-progress-updates'})
+  assert.equal(check().status,'ok')
+  group.disabled = {__jsExpr:'neverEvaluate()'}
+  assert.equal(check().status,'warn')
+  assert.equal(checkPresetModules([],()=>assert.fail()).status,'error')
+})
+
+test('新版混合预设与官方进度及子代理入口对齐，保留六处混合定制', () => {
+  const read = name => readFileSync(new URL('../'+name,import.meta.url),'utf8')
+  const yaml = read('hybrid-shell-preset/cordis.patch.yml')
+  const baseline = JSON.parse(read('scripts/doctor-baseline.json'))
+  const ids = [...yaml.matchAll(/^          - id: ([\w-]+)\s*$/gm)].map(m => m[1])
+  assert.deepEqual(ids.map(id=>id.replace(/^shell-(bash|pwsh)$/,'tool-$1')),Object.keys(baseline.official))
+  for (const id of ['progress-updates','tool-subagent-control','tool-subagent','tool-subagent-fork']) {
+    assert.ok(ids.includes(id))
+  }
+  assert.doesNotMatch(yaml,/dsh-workflow-ptc|dsh-tool-workflow|workflowEngine|id: delegation/)
+  assert.deepEqual(Object.keys(baseline.custom),['persona','tool-bash','tool-pwsh','tool-fs','tool-fs-search','tool-skill'])
 })
 
 function settings(t) {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { withPreset } from './dsh-fixture.mjs'
+import { offlineStep, withPreset } from './dsh-fixture.mjs'
 import { checkLog } from './check-log.mjs'
 import { checkPrivacy } from './check-privacy.mjs'
 import { homedir, tmpdir } from 'node:os'
@@ -23,7 +23,10 @@ if (process.versions.electron) {
   assert.match(basename(process.env.DSH_HOME), /^dsh-course-[a-zA-Z0-9]{6}$/)
   assert.equal(project, join(process.env.DSH_HOME, 'project'))
   assert.deepEqual(readdirSync(project), [])
-  await run(project, process.argv.includes('--shell'))
+  if (process.argv.includes('--installed') || process.argv.includes('--preset-only')) {
+    await withPreset({ project, bundle, full: true }, checkFullPreset)
+  }
+  if (!process.argv.includes('--preset-only')) await run(project, process.argv.includes('--shell'))
   if (process.argv.includes('--installed')) {
     const skillHome = process.env.DSH_CHECK_HOME
     await withPreset({ project, bundle, skillHome }, runtime => checkInstalledLog(runtime, skillHome))
@@ -39,8 +42,9 @@ if (process.versions.electron) {
 } else {
   const [exe, ...flags] = process.argv.slice(2)
   if (!exe || exe.startsWith('--') || new Set(flags).size !== flags.length ||
-      flags.some(flag => !['--shell', '--installed'].includes(flag))) {
-    console.error('用法  node scripts/check-coding.mjs "DeepSeek Harness.exe 的完整路径" [--shell] [--installed]')
+      flags.some(flag => !['--shell', '--installed', '--preset-only'].includes(flag)) ||
+      (flags.includes('--preset-only') && flags.length !== 1)) {
+    console.error('用法  node scripts/check-coding.mjs "DeepSeek Harness.exe 的完整路径" [--shell] [--installed] 或 [--preset-only]')
     process.exit(2)
   }
   // Keep cleanup in the parent, including when the desktop runtime times out.
@@ -64,6 +68,60 @@ if (process.versions.electron) {
   } finally {
     cleanScratch(scratch, parent)
   }
+}
+
+// Registration can succeed while DSH marks a preset as broken. Check the
+// whole tree, create a real session and complete a synthetic tool round.
+async function checkFullPreset({ ctx, load, mount, preset }) {
+  const item = await ctx.agentPresets.resolve(preset.id)
+  assert.equal(item.id, 'hybrid')
+  assert.ok(!item.broken, '完整混合预设加载失败 ' + item.broken)
+  const llm = await load('dsh-llm')
+  const cwd = join(process.cwd(), 'full-preset')
+  mkdirSync(cwd)
+  const file_path = 'sample.log'
+  const sample = 'ERROR task.js:34 ENOENT\n'
+  writeFileSync(join(cwd, file_path), sample, { flag: 'wx' })
+  const seen = []
+  class Inspector extends llm.LlmAdapter {
+    async *stream(request) {
+      seen.push({
+        tools: request.tools.map(t => t.name),
+        system: request.messages.filter(m => m.role === 'system').flatMap(m => m.content.map(b => b.text)).join('\n'),
+        output: request.messages.filter(m => m.role === 'tool').flatMap(m => m.content.map(b => b.text)).join('\n'),
+      })
+      yield* offlineStep(seen.length === 1 ? { name: 'read', args: { file_path } } : undefined, seen.length, 'done')
+    }
+  }
+  ctx.llm.registerAdapter(['offline'], new Inspector())
+  await mount(await load('dsh-agent-loop'), { maxParallelToolCalls: 1 })
+  const handle = await ctx.agents.create({
+    sessionId: 'full-preset', meta: { cwd, agentPreset: preset.id },
+    agentOptions: { provider: 'offline', model: 'fixed-steps' },
+    setup: async scope => { await ctx.agentPresets.mount(scope, preset.id) },
+  })
+  try {
+    const { agent } = handle
+    assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'hybrid')
+    const prompt = await ctx.systemPrompt.assemble({ scope: agent, agent, signal: AbortSignal.timeout(10_000) })
+    const progress = prompt.sections.filter(row => row.name === 'behavior:progress-updates' && !row.retire)
+    assert.equal(progress.length, 1, '新会话应且仅应有一份进度指引')
+    assert.ok(progress[0].text?.trim())
+    agent.followup(llm.createUserMessage({
+      content: [{type:'text',text:'Inspect sample.log.'}], source: { kind: 'user' },
+    }))
+    await agent.whenIdle()
+    assert.equal(seen.length, 2, '新建混合会话未能完成离线工具回合')
+    for (const name of ['read', 'edit', 'grep', 'pwsh', 'bash', 'skill', 'list_agents', 'send_message',
+      'wait_agent', 'subagent', 'subagent_fork', 'list_subagent_models']) {
+      assert.ok(seen[0].tools.includes(name), '完整混合会话缺少 ' + name)
+    }
+    assert.ok(!seen[0].tools.includes('workflow') && !seen[0].tools.includes('interrupt_agent'))
+    assert.ok(seen[0].system.includes(progress[0].text.trim()))
+    assert.ok(seen[1].output.includes('task.js:34 ENOENT'))
+    assert.equal(readFileSync(join(cwd,file_path),'utf8'), sample)
+    console.log('通过：完整混合预设可新建会话并完成离线读取，进度指引和子代理工具已加载。')
+  } finally { await handle.dispose() }
 }
 
 async function run(project, checkShell) {

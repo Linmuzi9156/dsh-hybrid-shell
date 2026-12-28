@@ -22,7 +22,7 @@ export function copyAdapterPackage(bundle, target) {
   for (const name of ['package.json', 'cordis.patch.yml']) copyFileSync(join(bundle, name), join(target, name))
 }
 
-export async function withPreset({ project, bundle, benchmark = false, skillHome, jobs = false, pwshPath }, exercise) {
+export async function withPreset({ project, bundle, benchmark = false, skillHome, jobs = false, pwshPath, full = false }, exercise) {
   const entry = join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json')
   const fromApp = createRequire(entry)
   const load = name => import(pathToFileURL(fromApp.resolve('@deepseek-ai/' + name)).href)
@@ -43,7 +43,7 @@ export async function withPreset({ project, bundle, benchmark = false, skillHome
   const rows = ['persona', 'tool-fs', 'tool-fs-search', 'shell-bash', 'shell-pwsh']
   if (jobs) rows.push('tool-jobs')
   if (benchmark || skillHome) rows.push('skill-filesystem', 'tool-skill')
-  preset.plugins = preset.plugins.filter(row => rows.includes(row.id))
+  if (!full) preset.plugins = preset.plugins.filter(row => rows.includes(row.id))
   if (pwshPath) {
     const shell = preset.plugins.find(row => row.id === 'shell-pwsh').config.find(row => row.id === 'pwsh-exec')
     assert.equal(shell.name, '@local/dsh-hybrid-shell/pwsh-executor')
@@ -75,14 +75,14 @@ export async function withPreset({ project, bundle, benchmark = false, skillHome
     }
     await mount(await load('cordis-plugin-loader'), { baseUrl })
     ctx.loader.builtins.group = await load('cordis-plugin-group')
-    if (benchmark || skillHome) {
+    if (full || benchmark || skillHome) {
       await mount(await load('dsh-skill'))
       // The installation check uses real user-level discovery from a clean
       // project. Replays see only the bundled skills of that snapshot.
       const skills = preset.plugins.find(row => row.id === 'skill-filesystem')
       skills.config = skillHome
         ? { includeDefaultRoots: true, dshHome: skillHome, agentsHome: process.env.DSH_HOME, watch: false }
-        : { includeDefaultRoots: false, customSkillDirs: [join(bundle, 'skills')] }
+        : { includeDefaultRoots: false, customSkillDirs: [join(bundle, 'skills')], watch: false }
     }
     const config = {
       'sandbox-policy': { mode: benchmark ? 'danger-full-access' : 'workspace-write', workspaceRoot: project },
@@ -95,7 +95,16 @@ export async function withPreset({ project, bundle, benchmark = false, skillHome
       'subprocess-local', 'sandbox-policy', 'sandbox-local', 'fs-sandbox',
       'working-directory', 'shell-env', 'agent-preset-registry',
     ]) await mount(await load('dsh-' + name), config[name])
-    if (jobs) await mount(await load('dsh-jobs-local'))
+    if (jobs || full) await mount(await load('dsh-jobs-local'))
+    if (full) {
+      // Mount the services used by the complete desktop preset, but no
+      // account, credentials, external model, scheduler or web backend.
+      for (const service of ['llm', 'token-meter', 'commands', 'goal', 'subagent',
+        'user-questions', 'web', 'cordis-host-runner']) await mount(await load('dsh-' + service))
+      for (const providerName of ['spawn', 'fork']) {
+        await mount(await load('dsh-subagent-' + providerName + '-in-process'), { providerName })
+      }
+    }
 
     const registry = ctx.extend({ baseUrl }).agentPresets
     const control = { id: 'practice-control', plugins: preset.plugins.filter(row =>
@@ -104,7 +113,7 @@ export async function withPreset({ project, bundle, benchmark = false, skillHome
         const { component, ...config } = row.config
         return { ...row, name: '@deepseek-ai/dsh-' + component, config }
       }) }
-    for (const definition of benchmark ? [preset] : [preset, structuredClone(control)]) {
+    for (const definition of benchmark || full ? [preset] : [preset, structuredClone(control)]) {
       const unregister = await registry.register(definition)
       ctx.effect(() => unregister)
     }
