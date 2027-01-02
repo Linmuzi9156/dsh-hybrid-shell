@@ -9,6 +9,8 @@ const page = 'privacy-page.log'
 const upload = 'deploy.log.1'
 const split = 'headers.log'
 const compiler = 'shader.log'
+const access = 'access.log'
+const recovery = 'recover.log.1'
 const rotated = 'progress.log.2'
 const progress = Array.from({ length: 1200 }, (_, i) => {
   const n = i + 1
@@ -40,6 +42,9 @@ const log = [
   'ERROR src/after.ts:14 EACCES',
 ].join('\r\n')
 const files = {
+  [access]: ['WARN retry', 'WARN retry', '拒绝访问。', 'INFO token=MockHiddenAuth'].join('\r\n'),
+  [recovery]: [...Array(500).fill('WARN retry'), '系统找不到指定的路径。', 'Process exited with code 1',
+    'Authorization:', 'Bearer', 'MockHiddenFinal', '保留上一版本。'].join('\r\n'),
   [file]: log,
   [upload]: progress.join('\n') + '\n',
   [split]: ['Authorization:', 'Bearer', 'AUTHROW_MockHiddenAuth', 'ERROR status 401'].join('\r\n'),
@@ -83,6 +88,9 @@ const steps = [
   read({ file_path: split, offset: 3, limit: 1 }),
   grep('AUTHROW_', split),
   read({ file_path: split }),
+  read({ file_path: access }),
+  read({ file_path: recovery }),
+  read({ file_path: recovery, offset: 505, limit: 2 }),
   read({ file_path: compiler }),
   read({ file_path: rotated }),
   { name: 'grep', args: { pattern: 'ERROR|FATAL', path: upload } },
@@ -162,7 +170,8 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
   assert.ok(original[9].includes('250 of 251 matches'))
 
   const [key, hits, range, pending, summary, exact, mixed, first, tail, bulk, json, stream, wrap, extra,
-    splitRow, splitHits, splitFull, errors, folded, grouped, preview, explicit, empty, broad, sample, range40] = await run(preset.id)
+    splitRow, splitHits, splitFull, denied, recovered, last, errors, folded, grouped, preview, explicit, empty,
+    broad, sample, range40] = await run(preset.id)
   assert.deepEqual(results.map(r => r.callId), steps.map((_, i) => 'call-' + (i + 1)))
   for (const result of results) {
     assert.ok(result.projected, result.callId + ' 缺少工具值或展示数据')
@@ -194,7 +203,15 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
   assert.match(splitRow, /3: 【已隐藏】\n/)
   assert.match(splitHits, /Line 3: 【已隐藏】/)
   assert.match(splitFull, /3: 【已隐藏】\n4: ERROR status 401/)
-  assert.match(errors, /错误线索 1 行，警告 2 行/)
+  assert.match(denied, /1: WARN retry\n2: WARN retry\n3: 拒绝访问。\n4: INFO token=【已隐藏】/)
+  assert.match(recovered, /错误线索 2 行，警告 500 行/)
+  assert.match(recovered, /1: WARN retry（共 500 次，末次第 500 行）/)
+  assert.match(recovered, /501: 系统找不到指定的路径。\n502: Process exited with code 1/)
+  for (const text of [recovered, last]) assert.match(text, /505: 【已隐藏】\n506: 保留上一版本。/)
+  assert.doesNotMatch(recovered, /足够.*回答/)
+  assert.match(errors, /1: WARN retry\n2: WARN retry/)
+  assert.match(errors, /4: 0 errors, 0 warnings\n5: INFO token=【已隐藏】/)
+  console.log('通过：短日志逐行保留，500 条重复警告后仍可见路径错误、非零退出码及最终状态。跨行凭据保持隐藏。')
   assert.match(errors, /3: ERROR: 0:57: variable does not exist/)
   assert.ok(folded.includes('Preview omitted progress lines 4-1199.') && folded.includes('1201: INFO uploading item 1200/1200 OK'))
   const unfolded = original[steps.findIndex(step => step.args.file_path === rotated)]

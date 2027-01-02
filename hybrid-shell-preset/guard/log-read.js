@@ -135,17 +135,45 @@ function verifiedPage(text, { path, lines, totalLines }) {
   return { page, window }
 }
 
+// A run can cross neither a gap in source line numbers nor a change of
+// message format. Keep its boundaries alongside the diagnostic groups.
+function diagnosticRows(rows) {
+  const shown = []
+  for (let i = 0; i < rows.length;) {
+    const end = progressEnd(rows, i)
+    if (end - i >= 10) {
+      const first = rows[i].split(':', 1)[0]
+      const last = rows[end - 1].split(':', 1)[0]
+      // Keep both clock readings across stalls and date changes. A plain
+      // counter already has a verified step of one and a fixed denominator.
+      if (!/^\d+: \[?INFO\b/i.test(rows[i])) shown.push(rows[i])
+      shown.push('（连续进度 ' + first + '-' + last + '）', rows[end - 1])
+    } else shown.push(...rows.slice(i, end))
+    i = end
+  }
+  return shown
+}
+
+function shorter(a, b) {
+  return b.length < a.length && Buffer.byteLength(b) < Buffer.byteLength(a) ? b : a
+}
+
 function preview(text, lines, { page, window }) {
   const report = diagnosticReport(lines.map(line => line.text))
-  if (!report.repeated && !report.omitted) return progressPage(text)
-  const body = report.omitted ? report.text.replace('可用 --find 缩小范围。', '可用 grep 缩小范围。') : report.text
+  if (!report.repeated) return shorter(text, progressPage(text))
   const partial = !window.end || lines.some(row => /\(line truncated(?: to \d+ chars)?\)$/.test(row.text))
   let scope = '已读至文件末尾。按可见内容合并，行号为首次。信息足够即回答。'
-  if (partial) scope = '仅统计本页可见内容。缺项按需补读，保留脱敏。'
-  else if (lines.some(row => row.text.trim() === '【已隐藏】')) scope = '已读至文件末尾，隐藏行未展示。仅统计可见内容。'
-  else if (report.clipped) scope = '已读至文件末尾，部分线索截短。按需补读对应行。'
-  else if (report.omitted) scope = '已读至文件末尾，部分线索未展示。'
-  return [...page.slice(0, 3), '（' + scope + '）', body, ...page.slice(-3)].join('\n')
+  if (partial) scope = '仅统计本页可见内容，合并项行号为首次。缺项按需补读。'
+  else if (lines.some(row => row.text.trim() === '【已隐藏】')) {
+    scope = '已读至文件末尾，部分内容未展示。按可见内容合并，行号为首次。'
+  } else if (!report.errors) {
+    scope = '已读至文件末尾。按可见内容合并，行号为首次。零线索不代表成功。'
+  }
+  const summary = [...page.slice(0, 3), '（' + scope + '）', report.header,
+    ...diagnosticRows(report.rows), ...page.slice(-3)].join('\n')
+  // Include the envelope, counters and hints in both comparisons. A short
+  // exact display is often cheaper than explaining two tiny warnings.
+  return shorter(text, summary)
 }
 
 // Privacy filtering runs at dispatch. Summarize only the already filtered

@@ -116,6 +116,73 @@ test('原生与日志技能一致区分零计数、位置和同一行后续真�
   }
 })
 
+test('常见 Windows 故障与非零退出码在两种诊断中一致，成功、示例和零退出码不报错', () => {
+  const problems = ['拒绝访问。', '系统找不到指定的文件。', '系统找不到指定的路径。', 'Access is denied.',
+    'Permission denied', 'The system cannot find the path specified.', 'The system cannot find the file specified.',
+    '12:30:00 Process exited with code 1', 'Process finished with exit code -1073741819 (0xC0000005)',
+    'Exit code: 2', 'ExitCode=0xC0000005', 'exit code -1', '进程已退出，代码为 1', '退出代码：-1',
+    '退出码为 0003', 'INFO Process exited with code 01', 'WARN Access is denied.',
+    "Access to the path 'data/file.txt' is denied."]
+  const normal = ['0 errors, 0 warnings', 'Process exited with code 0', 'Process exited with code 00',
+    'Process finished with exit code 0 (0x0)', 'ExitCode=0x00000000', '退出代码：0', '退出码为 0000',
+    '进程已退出，代码为 0', 'Build succeeded.', 'exit code 0.5', 'exit code 1.5', 'exit code 123abc',
+    '示例：拒绝访问。', '文档提到了系统找不到指定的路径。', 'Example: Process exited with code 1',
+    'The message "Access is denied." is documented.', 'PowerShell exit 1', 'access is denied in this example',
+    'Exit code 1 means the command was unsuccessful.', '退出码为 1 时应当重试。']
+  for (const search of [nativeSearch, skillSearch]) {
+    for (const line of problems) {
+      const report = search([line])
+      assert.match(report, /错误线索 1 行，警告 0 行/, line)
+      assert.ok(report.includes('1: ' + line))
+    }
+    for (const line of normal) assert.match(search([line]), /错误线索 0 行，警告 0 行/, line)
+  }
+})
+
+test('日志技能给出未分类的最终结果，提示省略和截短，精确查找不混入无关内容', t => {
+  const { cwd, run } = sample(t)
+  const end = '已退回上一版。'
+  const rows = [...Array(45).fill('WARN retry'), '正在收尾', 'Authorization:', 'Bearer', marker, end, '']
+  const data = rows.join('\r\n') + '\r\n'
+  writeFileSync(join(cwd, 'result.log'), data)
+  const summary = run(log, ['result.log'])
+  assert.match(summary, /警告 45 行/)
+  assert.match(summary, /1: WARN retry（共 45 次，末次第 45 行）/)
+  assert.ok(summary.includes('50: ' + end))
+  const filtered = run(log, ['result.log', '--find', 'WARN'])
+  assert.match(filtered, /命中 45 行/)
+  assert.ok(!filtered.includes(end))
+  assert.equal(run(log, ['result.log', '--lines', '49', '50']), '49: 【已隐藏】\n50: ' + end)
+  assert.equal(readFileSync(join(cwd, 'result.log'), 'utf8'), data)
+  const many = Array.from({ length: 80 }, (_, i) => 'ERROR retry ' + i)
+  const result = skillSearch([...many, '拒绝访问。', ...Array(40).fill(''), end])
+  assert.match(result, /未展示/)
+  assert.match(result, /81: 拒绝访问。/)
+  assert.match(result, /122: 已退回上一版。/)
+  let clipped = false
+  const long = skillSearch(['ERROR ' + 'x'.repeat(800), end], undefined, () => { clipped = true })
+  assert.ok(clipped && long.includes('截短') && long.includes('2: ' + end))
+})
+
+test('全文摘要的省略范围可定位，末次弱警告不消失，长行边界不拆开字符', () => {
+  const sample = ['第一项', '第二项', 'ERROR src/test.ts:3', '第三项', '第四项', '第五项']
+  const text = skillSearch(sample)
+  assert.match(text, /第 2-4 行间.*--lines/)
+  assert.match(text, /1: 第一项\n3: ERROR src\/test.ts:3\n5: 第四项\n6: 第五项/)
+  const warnings = Array.from({ length: 12 }, (_, i) => 'WARN item ' + i)
+  const full = skillSearch(warnings)
+  assert.match(full, /警告 12 行/)
+  assert.match(full, /7 行未展示/)
+  assert.match(full, /12: WARN item 11/)
+  const long = 'ERROR ' + 'x'.repeat(393) + '🧪'
+  assert.ok(skillSearch([long, '🧪' + 'y'.repeat(399)]).isWellFormed())
+  const frame = 'a'.repeat(410) + ':3)'
+  const stacks = skillSearch(['TypeError: bad', '    at A (' + frame, 'TypeError: bad', '    at B (' + frame])
+  assert.match(stacks, /截短/)
+  assert.match(stacks, /3: TypeError: bad/)
+  assert.doesNotMatch(stacks, /共 2 次/)
+})
+
 test('从文件中段截取、搜关键词、预览和诊断共用脱敏，导航扫描也不显示虚构值', t => {
   const { cwd, run } = sample(t)
   const rows = ['Authorization:', 'Bearer', 'ERROR ' + marker, 'WARN retry', 'WARN retry',

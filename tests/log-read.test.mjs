@@ -116,16 +116,16 @@ test('默认日志窗口的 41 个故障位置均保留真正的错误、重试�
   }
 })
 
-test('大量线索中优先保留具体错误、源文件和不同的堆栈位置', async () => {
-  const page = windowResult([
+test('不同的错误和堆栈即使超过旧版组数上限也全部保留', async () => {
+  const rows = [
     ...Array.from({ length: 25 }, (_, i) => 'ERROR retry ' + i),
     'FATAL critical crash', 'ERROR src/report.js:37 ENOENT',
     'TypeError: bad', '   at run (A.js:3)', 'TypeError: bad', '   at run (B.js:4)',
-  ])
-  const report = (await listener()(read, page)).content[0].text
-  for (const clue of ['26: FATAL', '27: ERROR src/report.js:37 ENOENT', 'A.js:3', 'B.js:4', '行未展示']) {
-    assert.ok(report.includes(clue))
-  }
+  ]
+  assert.equal(await listener()(read, windowResult(rows)), accept)
+  const report = await display([...rows, ...Array(80).fill('WARN retry')])
+  assert.ok(report.includes('共 80 次，末次第 111 行'))
+  for (const [i, line] of rows.entries()) assert.ok(report.includes('\n' + (i + 1) + ': ' + line + '\n'))
 })
 
 test('着色器等数值源码位置不是零计数，警告摘要仍保留真错和续读位置', async () => {
@@ -133,20 +133,22 @@ test('着色器等数值源码位置不是零计数，警告摘要仍保留真�
   for (const failure of ['ERROR: 0:57: variable does not exist', 'error: 0 : 57: bad symbol',
     '错误：0：57：非法变量', 'ERROR: 0(57) : bad symbol', 'ERROR: 0:57(3): undefined symbol']) {
     const source = ['WARN retry', 'WARN retry', failure, '0 errors, 0 warnings', '错误数为0，警告 0']
-    const page = windowResult(source)
+    assert.equal(await handle(read, windowResult(source)), accept)
+    const page = windowResult([...source, ...Array(20).fill('WARN retry')])
     const report = (await handle(read, page)).content[0].text
     assert.ok(report.includes('3: ' + failure), failure)
-    assert.match(report, /错误线索 1 行，警告 2 行/)
-    assert.match(report, /Use offset=6 to continue/)
+    assert.match(report, /错误线索 1 行，警告 22 行/)
+    assert.match(report, /Use offset=26 to continue/)
     assert.equal(await handle({ ...read, arguments: { ...args, limit: 1 } }, page), accept)
   }
 })
 
 test('同时出现零计数与数值位置时保留诊断，在大量普通重试中优先保留具体位置', async () => {
   const source = [...Array.from({ length: 17 }, (_, i) => 'ERROR retry ' + (i + 1)),
-    'errors: 0, warnings=0', '0 warnings; ERROR: 0:57: bad symbol', 'WARNING: 0:63: unused value']
+    'errors: 0, warnings=0', '0 warnings; ERROR: 0:57: bad symbol', 'WARNING: 0:63: unused value',
+    ...Array(24).fill('ERROR retry 1')]
   const report = (await listener()(read, windowResult(source))).content[0].text
-  assert.match(report, /错误线索 18 行，警告 1 行/)
+  assert.match(report, /错误线索 42 行，警告 1 行/)
   assert.ok(report.includes('19: ' + source[18]) && report.includes('20: ' + source[19]))
 })
 
@@ -158,7 +160,8 @@ test('重复日志仅在确实读至末尾时报告末尾，分页或行截短�
     page.content[0].text = page.content[0].text.replace(/\(Showing lines .+\)/, footer)
     return page
   }
-  const rows = ['ERROR retry', 'ERROR retry', 'FATAL test.js:57 ENOENT']
+  const repeated = 'ERROR retry ' + 'x'.repeat(300)
+  const rows = [repeated, repeated, 'FATAL test.js:57 ENOENT']
   const full = '(End of file - total 3 lines)'
   const next = '(Showing lines 1-3 of 15. Use offset=4 to continue.)'
   const capped = '(Output capped. Showing lines 1-3. Use offset=4 to continue.)'
@@ -188,6 +191,114 @@ function fullResult(rows) {
   page.content[0].text = page.content[0].text.replace(/\(Showing lines .+\)/, '(End of file - total ' + rows.length + ' lines)')
   return page
 }
+
+async function display(rows) {
+  const page = fullResult(rows)
+  const before = structuredClone(page)
+  const result = await listener()(read, page)
+  assert.deepEqual(page, before)
+  if (!result.content) return page.content[0].text
+  const text = result.content[0].text
+  assert.ok(text.length < page.content[0].text.length)
+  assert.ok(Buffer.byteLength(text) < Buffer.byteLength(page.content[0].text))
+  return text
+}
+
+test('短日志保留脱敏逐行内容，摘要连同提示必须真正变短', async () => {
+  for (const end of ['拒绝访问。', 'Access is denied.', '系统找不到指定的路径。', 'Process exited with code 1',
+    'Build succeeded.', '校验未通过', 'ERROR 4', '【已隐藏】', '... (line truncated to 2000 chars)']) {
+    const rows = ['WARN retry', 'WARN retry', end]
+    for (const page of [fullResult(rows), windowResult(rows)]) {
+      assert.equal(await listener()(read, page), accept, end)
+    }
+  }
+  for (let n = 2; n <= 32; n++) {
+    const out = await display([...Array(n).fill('WARN x'), '路由已切换'])
+    assert.ok(out.includes((n + 1) + ': 路由已切换\n'))
+  }
+})
+
+test('重复警告前后和中间的陌生状态、自然语言和最终结果不依赖报错词表', async () => {
+  for (const end of ['拒绝访问。', 'Access is denied.', '系统找不到指定的路径。', 'Process exited with code 1',
+    'Build succeeded.', '校验未通过', '0 errors, 0 warnings', '🟢 已切换到主库', '【已隐藏】']) {
+    const rows = ['BEGIN x', ...Array(500).fill('WARN retry'), end, '']
+    rows[231] = '退出等待，开始回滚'
+    rows[239] = '  at A (demo.js:29)'
+    const shown = await display(rows)
+    for (const n of [1, 232, 240, 502, 503]) assert.ok(shown.includes('\n' + n + ': ' + rows[n - 1] + '\n'))
+    assert.match(shown, /警告 498 行/)
+    assert.match(shown, /2: WARN retry（共 497 次，末次第 501 行）/)
+    assert.match(shown, /239: WARN retry\n240:   at A/)
+    if (end === '校验未通过') {
+      assert.match(shown, /零线索不代表成功/)
+      assert.doesNotMatch(shown, /足够.*回答/)
+    }
+    assert.ok(shown.length < 520)
+    assert.doesNotMatch(shown, /行未展示/)
+  }
+})
+
+test('完全相同的连续普通行分段合并，状态切换、堆栈和隐藏行不能被跨过', async () => {
+  const rows = [...Array(300).fill('worker idle'), '切换工作区', ...Array(100).fill('worker idle'),
+    ...Array(12).fill('【已隐藏】'), ...Array(12).fill('   at run (error.js:5)'),
+    ...Array(12).fill('INFO token=【已隐藏】'), '回到原项目。']
+  const shown = await display(rows)
+  assert.match(shown, /1: worker idle（连续 300 次，末次第 300 行）/)
+  assert.match(shown, /301: 切换工作区\n302: worker idle（连续 100 次，末次第 401 行）/)
+  assert.match(shown, /错误线索 0 行，警告 0 行/)
+  assert.doesNotMatch(shown, /足够.*回答/)
+  for (let i = 401; i < rows.length; i++) assert.ok(shown.includes('\n' + (i + 1) + ': ' + rows[i] + '\n'))
+  assert.equal(await listener()(read, fullResult(['idle', 'idle', 'idle', 'changed'])), accept)
+})
+
+test('跨天的进度混有故障时仍保留时间边界，不合并倒退或跳号的区段', async () => {
+  const rows = Array.from({length:80}, (_,i) => new Date(Date.UTC(2026, 5, 4, 23, 59, 20 + i)).toISOString() +
+    ' INFO processing item ' + (i + 1) + '/80')
+  rows.push(...Array(80).fill('WARN retry'))
+  const shown = await display(rows)
+  for (const n of [1, 40, 41, 80]) assert.ok(shown.includes(n + ': ' + rows[n - 1]))
+  assert.match(shown, /连续进度 1-40/)
+  assert.match(shown, /连续进度 41-80/)
+})
+
+test('长行不截去末尾，不将前缀相同的不同报错合并', async () => {
+  const prefix = 'ERROR ' + 'a'.repeat(850)
+  const rows = [prefix + ' A', prefix + ' B', prefix + ' A', '服务恢复。']
+  const text = await display(rows)
+  assert.ok(text.includes('1: ' + rows[0] + '（共 2 次，末次第 3 行）'))
+  assert.ok(text.includes('2: ' + rows[1] + '\n4: 服务恢复。'))
+  assert.doesNotMatch(text, /截短/)
+})
+
+test('进度与重复故障混排时，保留范围、结果和进度中断点，限量读取不变', async () => {
+  const rows = Array.from({ length: 260 }, (_, i) => 'INFO processing item ' + (i + 1) + '/260')
+  rows.fill('WARN retry', 19, 40)
+  rows[73] = 'INFO processing item 74/260 skipped'
+  rows[81] = 'INFO processing item 104/260'
+  rows[188] = 'INFO processing item 189/260 【已隐藏】'
+  rows[222] = '停止，保留旧包。'
+  const text = await display(rows)
+  assert.match(text, /20: WARN retry（共 21 次，末次第 40 行）/)
+  for (const n of [74, 82, 189, 223, 260]) assert.ok(text.includes(n + ': ' + rows[n - 1]))
+  assert.match(text, /进度.*1-19/)
+  assert.doesNotMatch(text, /进度[^\n]*\b41-188\b/)
+  assert.ok(text.length < 1000)
+  for (const extra of [{ offset: 1 }, { limit: 260 }]) {
+    assert.equal(await listener()({ ...read, arguments: { ...args, ...extra } }, fullResult(rows)), accept)
+  }
+})
+
+test('多组、空行、相似行和不可识别的进度一起出现时不丢失任何单独一行', async () => {
+  for (let first = 0; first < 35; first++) {
+    const rows = Array.from({ length: 125 }, (_, i) => i % 3 ? 'WARN retry' : 'WARN job ' + i)
+    rows.splice(first, 0, '状态 ' + first, '', 'new format ' + first, '处理结果未知。')
+    rows.push('WARN 后台限速', 'Process exited with code -2')
+    const out = await display(rows)
+    for (const [i, line] of rows.entries()) {
+      if (line !== 'WARN retry') assert.ok(out.includes('\n' + (i + 1) + ': ' + line + '\n'), line)
+    }
+  }
+})
 
 test('完整默认诊断解释合并项的首次行号，保留次数与末行，不再默认要求补读', async () => {
   const rows = Array.from({ length: 1200 }, (_, i) => 'INFO uploading item ' + (i + 1) + '/1200 OK')
@@ -245,13 +356,11 @@ test('开头少量连续进度只在省略 offset 且确有后续页时附带一
   assert.equal(await handle(exec,page,()=>custom),custom)
 })
 
-test('分页、过多组、截短和纯占位内容均不能提示已可作答，日志文字不能冒充汇总状态', async () => {
+test('分页、截短和纯占位内容均不能提示已可作答，日志文字不能冒充汇总状态', async () => {
   const handle = listener()
-  const retry = ['ERROR retry','ERROR retry']
+  const retry = Array(40).fill('ERROR retry')
   const partial = windowResult(retry)
-  const clipped = 'ERROR ' + 'x'.repeat(450)
-  const many = Array.from({length:12},(_,i)=>'ERROR failure '+i)
-  for(const page of [partial,fullResult(many),fullResult([clipped,clipped]),
+  for(const page of [partial,
     fullResult([...retry,'【已隐藏】']),fullResult([...retry,'【已隐藏】... (line truncated to 2000 chars)'])]){
     const text=(await handle(read,page)).content[0].text
     assert.doesNotMatch(text,/足够.*回答/)

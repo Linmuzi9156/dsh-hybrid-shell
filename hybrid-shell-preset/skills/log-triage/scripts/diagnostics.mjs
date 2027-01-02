@@ -26,6 +26,21 @@ const timestamp = /^\s*\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z
 const pythonFrame = /^\s*File ".*", line \d+/
 const stackFrame = /^\s*at\s+\S.*:\d+(?::\d+)?\)?\s*$/
 
+// Match stand-alone system messages after a timestamp and optional severity.
+// A sentence mentioning a message or a command example is not an exit status.
+const level = /^\s*(?:\[?(?:INFO|WARN(?:ING)?|ERROR|ERR)\]?(?:\s*[:：]\s*|\s+))?/i
+const systemFailure = /^(?:拒绝访问|访问被拒绝|系统找不到指定的(?:路径|文件)|access (?:is )?denied|permission denied|the system cannot find the (?:path|file) specified)[。.!！]?$/i
+const deniedPath = /^access to the path (?:'[^']+'|"[^"]+") is denied\.?$/i
+const exitStatus = /^(?:process (?:exited|finished) with (?:exit )?code|exit\s*code|(?:进程)?已退出[，,]\s*代码|退出(?:代)?码)(?:\s*[:：=为]\s*|\s+)([+-]?\d+|0x[\da-f]+)(?:\s*[（(]0x[\da-f]+[)）])?[。.]?$/i
+function windowsFailure(line) {
+  const start = level.exec(line)[0].length
+  const body = line.slice(start).trimEnd()
+  if (systemFailure.test(body) || deniedPath.test(body)) return start
+  const code = exitStatus.exec(body)?.[1]
+  if (code && !/^(?:[+-]?0+|0x0+)$/i.test(code)) return start
+  return -1
+}
+
 function classify(line) {
   // Midnight / on-the-minute timestamps often end in "00 ERROR".
   // Handle label-first totals before "0 warnings" can consume the middle
@@ -33,7 +48,8 @@ function classify(line) {
   const text = line.replace(timestamp, blank).replace(zeroAfter, blank).replace(cnAfter, blank)
     .replace(zeroBefore, blankBefore).replace(cnBefore, blankBefore).replace(cnClear, blank)
   const severe = text.search(fatal)
-  const specific = text.search(cause)
+  const causePos = text.search(cause)
+  const specific = causePos >= 0 ? causePos : windowsFailure(text)
   const problem = text.search(error)
   if (severe >= 0 || specific >= 0 || problem >= 0) {
     const pos = severe >= 0 ? severe : specific >= 0 ? specific : problem
@@ -47,9 +63,26 @@ function classify(line) {
 
 const excerptLimit = 400
 function excerpt(line, pos) {
-  const start = Math.max(0, Math.min(pos - 140, line.length - excerptLimit))
-  const end = Math.min(line.length, start + excerptLimit)
+  let start = Math.max(0, Math.min(pos - 140, line.length - excerptLimit))
+  let end = Math.min(line.length, start + excerptLimit)
+  if (/[\uDC00-\uDFFF]/.test(line[start])) start++
+  if (/[\uD800-\uDBFF]/.test(line[end - 1])) end--
   return (start ? '…' : '') + line.slice(start, end) + (end < line.length ? '…' : '')
+}
+
+function context(number, line) {
+  return { number, text: excerpt(line, line.length), clipped: line.length > excerptLimit }
+}
+
+// A streaming summary cannot keep an arbitrary number of distinct rows.
+// Track the containing range even when a stronger cause evicts an old group.
+class Gap {
+  first = Infinity
+  last = 0
+  add(number, last = number) {
+    this.first = Math.min(this.first, number)
+    this.last = Math.max(this.last, last)
+  }
 }
 
 // Keep bounded state independent of file size. Only a strictly stronger clue
@@ -57,12 +90,15 @@ function excerpt(line, pos) {
 class Groups {
   rows = new Map()
   count = 0
-  constructor(limit) { this.limit = limit }
+  constructor(limit, gap) {
+    this.limit = limit
+    this.gap = gap
+  }
 
   put({ number, line, pos, rank, frame }) {
     this.count++
     if (frame) rank += 2
-    const message = line.replace(timestamp, '') + '\0' + (frame?.text ?? '')
+    const message = line.replace(timestamp, '') + '\0' + (frame?.identity ?? frame?.text ?? '')
     const key = message.length > 512 ? createHash('sha256').update(message).digest('hex') : message
     const previous = this.rows.get(key)
     if (previous) {
@@ -75,19 +111,26 @@ class Groups {
       for (const pair of this.rows) {
         if (!victim || pair[1].rank <= victim[1].rank) victim = pair
       }
-      if (rank <= victim[1].rank) return
+      if (rank <= victim[1].rank) {
+        this.gap.add(number)
+        return
+      }
+      this.gap.add(victim[1].number, victim[1].last)
       this.rows.delete(victim[0])
     }
-    const row = { number, text: excerpt(line, pos), rank, frame, count: 1, last: number }
+    const row = { number, text: excerpt(line, pos), rank, frame, count: 1, last: number,
+      clipped: line.length > excerptLimit }
     this.rows.set(key, row)
   }
 }
 
 export function search(source, keyword, clipped = () => {}, capture) {
-  const matches = new Groups(10)
-  const warnings = new Groups(4)
+  const gap = new Gap()
+  const matches = new Groups(10, gap)
+  const warnings = new Groups(4, gap)
   const needle = keyword?.toLowerCase()
-  let total = 0, frame, pending, clippedMatch = false
+  const other = [], skipped = new Gap()
+  let total = 0, frame, pending, last, clippedMatch = false
   function record(row) {
     const group = row.warn ? warnings : matches
     group.put(row)
@@ -103,22 +146,39 @@ export function search(source, keyword, clipped = () => {}, capture) {
       }
       continue
     }
+    const python = pythonFrame.test(line)
+    const stack = stackFrame.test(line)
+    if (line.trim()) {
+      last = context(total, line)
+      if (last.clipped && (python || stack)) last.identity = createHash('sha256').update(line).digest('hex')
+    }
     // Wait for one following stack line before grouping. Two identical error
     // messages in different files must stay separate.
     if (pending) {
-      if (!pending.frame && stackFrame.test(line)) {
-        pending.frame = { number: total, text: excerpt(line, line.length) }
+      if (!pending.frame && stack) {
+        pending.frame = last
+        record(pending)
+        pending = undefined
+        continue
       }
       record(pending)
       pending = undefined
     }
-    if (pythonFrame.test(line)) {
-      frame = { number: total, text: excerpt(line, line.length) }
-      continue
+    if (python) {
+      frame = last
     }
     if (frame && total - frame.number > 4) frame = undefined
-    const clue = classify(line)
-    if (!clue) continue
+    const clue = python || stack ? undefined : classify(line)
+    if (!clue) {
+      // Retain the first and two latest non-empty context rows. This
+      // sample is bounded even for streams containing millions of rows.
+      if (last?.number === total) {
+        if (other.length === 3) skipped.add(other.splice(1, 1)[0].number)
+        other.push(last)
+      }
+      continue
+    }
+    last.diagnostic = true
     pending = { ...clue, number: total, line, frame }
     frame = undefined
   }
@@ -130,17 +190,29 @@ export function search(source, keyword, clipped = () => {}, capture) {
     : '错误线索 ' + matches.count + ' 行，警告 ' + warnings.count + ' 行'
   const single = needle && matches.count === 1 && !clippedMatch
   const result = [single ? summary : '已扫描 ' + total + ' 行。' + summary + '。']
-  if (clippedMatch) {
-    clipped()
-    result[0] += '过长的匹配行已截短。'
+  const rows = new Map()
+  let omitted = matches.count + warnings.count - groups.reduce((n, row) => n + row.count, 0)
+  // An unrecognized outcome or a final low-priority group still matters.
+  // Never add unrelated rows to a literal --find request.
+  if (last && !groups.some(row => row.last === last.number)) {
+    if (last.diagnostic) omitted--
+    if (other.at(-1) !== last) other.push(last)
   }
-  const omitted = matches.count + warnings.count - groups.reduce((n, row) => n + row.count, 0)
+  for (const row of other) rows.set(row.number, row.text)
+  if (clippedMatch || other.some(row => row.clipped) || groups.some(row => row.clipped || row.frame?.clipped)) {
+    clipped()
+    result[0] += '过长的行已截短。'
+  }
   if (omitted) {
     clipped()
-    result.push('另有 ' + omitted + ' 行未展示。可用 --find 缩小范围。')
+    result.push('第 ' + gap.first + '-' + gap.last + ' 行间另有 ' + omitted + ' 行未展示。可用 --find 缩小范围。')
   }
-  if (!groups.length && total) result.push('可换关键词或用 --preview 检查其他线索。')
-  const rows = new Map()
+  if (skipped.last) {
+    clipped()
+    result.push('普通行仅取首尾，省略范围在第 ' + skipped.first + '-' + skipped.last + ' 行间。按需用 --lines 补读。')
+  }
+  if (total && !needle && !matches.count) result.push('零线索不代表成功，请结合实际结果判断。')
+  if (total && needle && !groups.length) result.push('可换关键词或用 --preview 检查其他线索。')
   for (const { number, text, count, last, frame } of groups) {
     if (frame && !rows.has(frame.number)) rows.set(frame.number, frame.text)
     const repeat = count > 1 ? '（共 ' + count + ' 次，末次第 ' + last + ' 行）' : ''

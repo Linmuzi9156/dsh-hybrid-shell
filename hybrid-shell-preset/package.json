@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-hybrid-shell",
-  "version": "1.14.2",
+  "version": "1.15.0",
   "engines": {
     "dsh": ">=0.4.0-rc.1"
   },

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { stripVTControlCharacters } from 'node:util'
 
 // Ignore only the zero-count fragment. A real failure or a warning can appear
@@ -26,6 +25,21 @@ const timestamp = /^\s*\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z
 const pythonFrame = /^\s*File ".*", line \d+/
 const stackFrame = /^\s*at\s+\S.*:\d+(?::\d+)?\)?\s*$/
 
+// Match stand-alone system messages after a timestamp and optional severity.
+// A sentence mentioning a message or a command example is not an exit status.
+const level = /^\s*(?:\[?(?:INFO|WARN(?:ING)?|ERROR|ERR)\]?(?:\s*[:：]\s*|\s+))?/i
+const systemFailure = /^(?:拒绝访问|访问被拒绝|系统找不到指定的(?:路径|文件)|access (?:is )?denied|permission denied|the system cannot find the (?:path|file) specified)[。.!！]?$/i
+const deniedPath = /^access to the path (?:'[^']+'|"[^"]+") is denied\.?$/i
+const exitStatus = /^(?:process (?:exited|finished) with (?:exit )?code|exit\s*code|(?:进程)?已退出[，,]\s*代码|退出(?:代)?码)(?:\s*[:：=为]\s*|\s+)([+-]?\d+|0x[\da-f]+)(?:\s*[（(]0x[\da-f]+[)）])?[。.]?$/i
+function windowsFailure(line) {
+  const start = level.exec(line)[0].length
+  const body = line.slice(start).trimEnd()
+  if (systemFailure.test(body) || deniedPath.test(body)) return start
+  const code = exitStatus.exec(body)?.[1]
+  if (code && !/^(?:[+-]?0+|0x0+)$/i.test(code)) return start
+  return -1
+}
+
 function classify(line) {
   // Midnight / on-the-minute timestamps often end in "00 ERROR".
   // Handle label-first totals before "0 warnings" can consume the middle
@@ -33,7 +47,8 @@ function classify(line) {
   const text = line.replace(timestamp, blank).replace(zeroAfter, blank).replace(cnAfter, blank)
     .replace(zeroBefore, blankBefore).replace(cnBefore, blankBefore).replace(cnClear, blank)
   const severe = text.search(fatal)
-  const specific = text.search(cause)
+  const causePos = text.search(cause)
+  const specific = causePos >= 0 ? causePos : windowsFailure(text)
   const problem = text.search(error)
   if (severe >= 0 || specific >= 0 || problem >= 0) {
     const pos = severe >= 0 ? severe : specific >= 0 ? specific : problem
@@ -51,102 +66,61 @@ export function diagnosticKey(line) {
   if (classify(line)) return line.replace(timestamp, '')
 }
 
-function excerpt(line, pos) {
-  const start = Math.max(0, Math.min(pos - 140, line.length - 400))
-  const end = Math.min(line.length, start + 400)
-  return { text: (start ? '…' : '') + line.slice(start, end) + (end < line.length ? '…' : ''),
-    clipped: start > 0 || end < line.length }
-}
+// A verified native page is already bounded by DSH. Never apply the
+// full-file skill's group or excerpt limits to rows DSH actually displayed.
+export function diagnosticReport(source, keyword) {
+  const needle = keyword?.toLowerCase()
+  const lines = Array.from(source, line => stripVTControlCharacters(line))
+  const groups = new Map()
+  const rows = []
+  let errors = 0, warnings = 0, matches = 0, python = -1
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const number = i + 1
+    if (needle && !line.toLowerCase().includes(needle)) continue
+    matches++
+    const isPythonFrame = pythonFrame.test(line)
+    if (isPythonFrame) python = i + 4
+    const stack = isPythonFrame || stackFrame.test(line)
+    const clue = stack ? undefined : classify(line)
+    if (clue?.warn) warnings++
+    else if (clue) errors++
 
-// Keep bounded state independent of file size. Only a strictly stronger clue
-// can evict a group. Thus an evicted group cannot re-enter with a partial count.
-class Groups {
-  rows = new Map()
-  count = 0
-  constructor(limit) { this.limit = limit }
-
-  put({ number, line, pos, rank, frame }) {
-    this.count++
-    if (frame) rank += 2
-    const message = line.replace(timestamp, '') + '\0' + (frame?.text ?? '')
-    const key = message.length > 512 ? createHash('sha256').update(message).digest('hex') : message
-    const previous = this.rows.get(key)
-    if (previous) {
-      previous.last = number
-      previous.count++
-      return
-    }
-    if (this.rows.size === this.limit) {
-      let victim
-      for (const pair of this.rows) {
-        if (!victim || pair[1].rank <= victim[1].rank) victim = pair
+    // Do not detach stack frames or combine truncated prefixes. Outside
+    // diagnostics, fold only an uninterrupted run of identical visible
+    // rows. Keep each transition even when a previous state returns.
+    const row = { number, text: line, count: 1, last: number }
+    const eligible = i > python && !stack && !/\(line truncated(?: to \d+ chars)?\)$/.test(line)
+    if (eligible && !clue && !needle && line !== lines[i - 1] && line.trim() && !line.includes('【已隐藏】')) {
+      let end = i + 1
+      while (end < lines.length && lines[end] === line) end++
+      if (end - i >= 10 && !stackFrame.test(lines[end] ?? '')) {
+        row.count = end - i
+        row.last = end
+        row.consecutive = true
+        matches += row.count - 1
+        i = end - 1
       }
-      if (rank <= victim[1].rank) return
-      this.rows.delete(victim[0])
+    } else if (eligible && (clue || needle) && !stackFrame.test(lines[i + 1] ?? '')) {
+      const message = line.replace(timestamp, '')
+      const first = groups.get(message)
+      if (first) {
+        first.last = number
+        first.count++
+        continue
+      }
+      groups.set(message, row)
     }
-    const row = { number, ...excerpt(line, pos), rank, frame, count: 1, last: number }
-    this.rows.set(key, row)
+    rows.push(row)
   }
+  const summary = needle ? '命中 ' + matches + ' 行' : '错误线索 ' + errors + ' 行，警告 ' + warnings + ' 行'
+  const header = '已扫描 ' + lines.length + ' 行。' + summary + '。'
+  const numbered = rows.map(({ number, text, count, last, consecutive }) => number + ': ' + text +
+    (count > 1 ? (consecutive ? '（连续 ' : '（共 ') + count + ' 次，末次第 ' + last + ' 行）' : ''))
+  return { header, rows: numbered, errors, repeated: rows.length < matches, omitted: 0, clipped: false,
+    get text() { return [header, ...numbered].join('\n') } }
 }
 
 export function search(source, keyword) {
   return diagnosticReport(source, keyword).text
-}
-
-// Derive display decisions from groups. A log line can itself end with
-// text that resembles a counter or an omission marker.
-export function diagnosticReport(source, keyword) {
-  const matches = new Groups(10)
-  const warnings = new Groups(4)
-  const needle = keyword?.toLowerCase()
-  let total = 0, frame, pending
-  function record(row) {
-    const group = row.warn ? warnings : matches
-    group.put(row)
-  }
-  for (const original of source) {
-    total++
-    const line = stripVTControlCharacters(original)
-    if (needle) {
-      const pos = line.toLowerCase().indexOf(needle)
-      if (pos >= 0) matches.put({ number: total, line, pos, rank: classify(line)?.rank ?? 0 })
-      continue
-    }
-    // Wait for one following stack line before grouping. Two identical error
-    // messages in different files must stay separate.
-    if (pending) {
-      if (!pending.frame && stackFrame.test(line)) {
-        pending.frame = { number: total, ...excerpt(line, line.length) }
-      }
-      record(pending)
-      pending = undefined
-    }
-    if (pythonFrame.test(line)) {
-      frame = { number: total, ...excerpt(line, line.length) }
-      continue
-    }
-    if (frame && total - frame.number > 4) frame = undefined
-    const clue = classify(line)
-    if (!clue) continue
-    pending = { ...clue, number: total, line, frame }
-    frame = undefined
-  }
-  if (pending) record(pending)
-
-  const groups = [...matches.rows.values(), ...warnings.rows.values()]
-  const summary = needle ? '命中 ' + matches.count + ' 行'
-    : '错误线索 ' + matches.count + ' 行，警告 ' + warnings.count + ' 行'
-  const result = ['已扫描 ' + total + ' 行。' + summary + '。']
-  const omitted = matches.count + warnings.count - groups.reduce((n, row) => n + row.count, 0)
-  if (omitted) result.push('另有 ' + omitted + ' 行未展示。可用 --find 缩小范围。')
-  if (!groups.length && total) result.push('可换关键词或用 --preview 检查其他线索。')
-  const rows = new Map()
-  for (const { number, text, count, last, frame } of groups) {
-    if (frame && !rows.has(frame.number)) rows.set(frame.number, frame.text)
-    const repeat = count > 1 ? '（共 ' + count + ' 次，末次第 ' + last + ' 行）' : ''
-    rows.set(number, text + repeat)
-  }
-  for (const [i, line] of [...rows].sort(([a], [b]) => a - b)) result.push(i + ': ' + line)
-  return { text: result.join('\n'), omitted, repeated: groups.some(row => row.count > 1),
-    clipped: groups.some(row => row.clipped || row.frame?.clipped) }
 }
