@@ -23,6 +23,9 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
     'ERROR: 0:57: variable does not exist')
   const text = body.join('\n')
   writeFileSync(file, text, { flag: 'wx' })
+  const ready = 'completed.log'
+  const repeated = body.slice(0, 15).join('\n') + '\nFATAL src/finish.ts:8 ENOSPC'
+  writeFileSync(ready, repeated, { flag: 'wx' })
   const clockFile = 'course.log.1'
   const rows = Array.from({length: 600}, (_, i) =>
     new Date(Date.UTC(2026, 5, 4, 9, 0, i)).toISOString() + ' INFO processing item ' + (i + 1) + '/600')
@@ -35,6 +38,8 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
       description: 'Check a synthetic log with the installed local skill',
     },
   }))]
+  // A complete report for one file must not mute the named skill for another.
+  steps.unshift({ name: 'read', args: { file_path: ready } })
   steps.push(
     { name: 'read', args: { file_path: clockFile } },
     { name: 'grep', args: { pattern: 'processing', path: clockFile } },
@@ -67,11 +72,16 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
   try {
     assert.equal(ctx.sandboxPolicy.resolve({ session: handle.agent.session }).mode, 'workspace-write')
     handle.agent.followup(llm.createUserMessage({
-      content: [{ type: 'text', text: 'Use log-triage to inspect external.log.' }], source: { kind: 'user' },
+        content: [{ type: 'text', text: 'Read completed.log, then use log-triage to inspect external.log.' }], source: { kind: 'user' },
     }))
     await handle.agent.whenIdle()
     assert.equal(leaked, false, '外部项目技能调用出现虚构敏感值')
     assert.equal(outputs.length, steps.length)
+    const summary = outputs.shift()
+    assert.match(summary,/共 15 次，末次第 15 行/)
+    assert.match(summary,/16: FATAL src\/finish.ts:8 ENOSPC[\s\S]*足够.*回答.*跳过技能.*点名/)
+    assert.equal(readFileSync(ready,'utf8'),repeated)
+    assert.match(instructions,/仅在内置读取不足.*日志.*方法.*足够.*无需加载/)
     for (const clue of ['Skip bundled skills for routine commands and log checks unless requested',
       '仅排查混合模式', '仅静态检查命令', '仅在内置读取不足', '仅用于跨文件追踪', 'file_path only, omit offset/limit']) {
       assert.ok(instructions.includes(clue), '首次请求缺少技能选择提示 ' + clue)
@@ -96,6 +106,8 @@ export async function checkInstalledLog({ ctx, load, mount, preset }, home) {
     assert.ok(search.includes('250 of 599 matches') && search.includes('连续进度行 3-248'))
     assert.ok(range.includes('310: ' + rows[309]) && range.includes('312: ' + rows[311]))
     assert.ok(full.includes('文件末尾') && full.includes('共 40 次'))
+    assert.doesNotMatch(full,/跳过技能/)
+    console.log('通过：完整日志汇总后，点名的日志技能仍可加载并处理另一份日志。')
     assert.equal(readFileSync(clockFile, 'utf8'), rows.join('\n'))
     console.log('通过：带时间戳的进度在读取与搜索中折叠，故障原文、范围复核和文件末尾标记正确。')
     console.log('通过：项目外的 DSH 从用户技能目录加载 log-triage。受限 PowerShell 使用' +

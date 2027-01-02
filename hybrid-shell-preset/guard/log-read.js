@@ -1,11 +1,14 @@
 import { compactLogPreview, logWindow, progressEnd } from './log-preview.js'
-import { diagnosticKey, diagnosticReport } from './native/diagnostics.mjs'
+import { diagnosticMatch, diagnosticReport } from './native/diagnostics.mjs'
 
 export const inject = ['agentPresets', 'tools']
 
 const logPath = path => typeof path === 'string' && !/[\0\r\n\u2028\u2029]/.test(path) &&
   /\.log(?:\.\d+)?$/i.test(path)
 const explicitLog = path => logPath(path) && !/[!*?{}\[\]]/.test(path)
+// A conditional choice for the model, never an assertion about the user's
+// goal. Loading the skill returns instructions, not another measurement.
+const answerHint = '证据足够就回答，跳过技能，点名除外。'
 const recovery = /^\n\n\((?:Full grep result stored at: [^\r\n]+|The complete result could not be saved; narrow pattern, path, or include to see more\.)\)$/
 
 // Only use text DSH actually chose to display. Match each visible row
@@ -41,20 +44,21 @@ function foldedHits(rows, matches) {
   const keys = rows.map((_, i) => {
     if (stack) return
     const { line, lineNumber } = matches[i]
-    const key = diagnosticKey(line)
-    if (!key) return
-    const group = groups.get(key) ?? { first: i, count: 0 }
+    const clue = diagnosticMatch(line)
+    if (!clue) return
+    const group = groups.get(clue.message) ?? { first: i, count: 0, error: clue.error }
     group.count++
     group.last = lineNumber
-    groups.set(key, group)
+    groups.set(clue.message, group)
     return group
   })
   const numbered = rows.map(s => s.slice('Line '.length))
   const shown = []
-  let progress = false
+  let progress = false, countedError = false
   for (let i = 0; i < rows.length; i++) {
     const group = keys[i]
     if (group?.count >= 3) {
+      if (group.error) countedError = true
       if (group.first === i) shown.push(rows[i] + '（本页共 ' + group.count + ' 次，末次第 ' + group.last + ' 行）')
       continue
     }
@@ -66,7 +70,7 @@ function foldedHits(rows, matches) {
     } else shown.push(...rows.slice(i, end))
     i = end - 1
   }
-  return { shown, progress, diagnosticsOnly: keys.every(Boolean) }
+  return { shown, progress, countedError, diagnosticsOnly: keys.every(Boolean) }
 }
 
 // Called by the local Hybrid tool adapter at finalization, after native
@@ -87,15 +91,20 @@ export function logSearchContent(exec, result, content) {
   if (matches.length < 3 || !logPath(matches[0]?.path)) return content
   const page = searchPage(matches, text)
   if (!page) return content
-  const { shown, progress, diagnosticsOnly } = foldedHits(page.rows, matches)
+  const { shown, progress, countedError, diagnosticsOnly } = foldedHits(page.rows, matches)
   if (shown.length === page.rows.length && !page.footer) return content
   // All visible matches, not all lines of the source. A partial result must
   // never look like a whole-file count, even if its first group is large.
+  const body = page.header + shown.join('\n')
   let hint = '\n按本页可见内容合并，合并项行号为首次。'
   if (page.footer) hint = '\n仅统计本页。若需查缺项，默认 read 只传 file_path。'
   else if (progress) hint = '\n若仍缺故障线索，默认 read 只传 file_path。'
-  else if (diagnosticsOnly) hint = '\n本次匹配中，合并项行号为首次。信息足够即回答。'
-  return [{ ...content[0], text: page.header + shown.join('\n') + hint + page.footer }]
+  else if (diagnosticsOnly && countedError) {
+    hint = '\n仅本次匹配，行号为首次。'
+    if (isShorter(text, body + hint + answerHint)) hint += answerHint
+    else if (!isShorter(text, body + hint)) return content
+  }
+  return [{ ...content[0], text: body + hint + page.footer }]
 }
 
 function firstLogRead(exec, result) {
@@ -154,26 +163,36 @@ function diagnosticRows(rows) {
   return shown
 }
 
-function shorter(a, b) {
-  return b.length < a.length && Buffer.byteLength(b) < Buffer.byteLength(a) ? b : a
+function isShorter(original, candidate) {
+  return candidate.length < original.length && Buffer.byteLength(candidate) < Buffer.byteLength(original)
 }
 
 function preview(text, lines, { page, window }) {
   const report = diagnosticReport(lines.map(line => line.text))
-  if (!report.repeated) return shorter(text, progressPage(text))
+  if (!report.repeated) {
+    const progress = progressPage(text)
+    return isShorter(text, progress) ? progress : text
+  }
   const partial = !window.end || lines.some(row => /\(line truncated(?: to \d+ chars)?\)$/.test(row.text))
-  let scope = '已读至文件末尾。按可见内容合并，行号为首次。信息足够即回答。'
+  const complete = '已到文件末尾。按可见内容合并，行号为首次。'
+  const body = diagnosticRows(report.rows)
+  let scope = complete
   if (partial) scope = '仅统计本页可见内容，合并项行号为首次。缺项按需补读。'
   else if (lines.some(row => row.text.trim() === '【已隐藏】')) {
     scope = '已读至文件末尾，部分内容未展示。按可见内容合并，行号为首次。'
   } else if (!report.errors) {
-    scope = '已读至文件末尾。按可见内容合并，行号为首次。零线索不代表成功。'
+    scope += '零线索不代表成功。'
+  } else if (report.countedError) {
+    // The verified native footer already states the total. Keep the error
+    // counts and put the hint after the evidence, outside numbered rows.
+    const guided = [...page.slice(0, 3), report.summary + '。', ...body,
+      '（' + complete + answerHint + '）', ...page.slice(-3)].join('\n')
+    if (isShorter(text, guided)) return guided
   }
-  const summary = [...page.slice(0, 3), '（' + scope + '）', report.header,
-    ...diagnosticRows(report.rows), ...page.slice(-3)].join('\n')
+  const summary = [...page.slice(0, 3), '（' + scope + '）', report.header, ...body, ...page.slice(-3)].join('\n')
   // Include the envelope, counters and hints in both comparisons. A short
   // exact display is often cheaper than explaining two tiny warnings.
-  return shorter(text, summary)
+  return isShorter(text, summary) ? summary : text
 }
 
 // Privacy filtering runs at dispatch. Summarize only the already filtered

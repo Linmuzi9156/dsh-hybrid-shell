@@ -49,10 +49,41 @@ test('完整的定向搜索交代首次位置和计数范围，证据足够时�
   assert.match(text,/Line 621: ERROR upload EPIPE.*共 24 次，末次第 644 行/)
   assert.match(text,/Line 987: FATAL QUOTA_LOCKED at src\/bucket.ts:91/)
   assert.match(text,/本次匹配.*首次.*足够.*回答/)
+  assert.match(text,/本次匹配.*足够.*回答.*跳过技能.*点名/)
+  assert.equal(text.match(/跳过技能/g)?.length,1)
   assert.doesNotMatch(text,/核对用 read|默认 read|整份日志/)
   for (const partial of [result([...repeated,row(31,fatal)],3,'\n\n(Full grep result stored at: found.txt)'),
     result([...repeated,row(31,'【已隐藏】')]),result([...repeated,row(31,'... (line truncated)')])]) {
     assert.doesNotMatch(textOf(show(partial)),/足够.*回答/)
+  }
+})
+
+test('单文件搜索仅在完整诊断匹配中合并了错误时提示，不能从警告或原文计数推断', () => {
+  const warnings = [row(1,'WARN failed: 0'),row(2,'WARN failed: 0'),row(3,'WARN failed: 0')]
+  for (const input of [result(warnings),result([...warnings,row(6,'ERROR plain（共 4 次，末次第 9 行）')]),
+    result([...repeated,row(19,'INFO recovered')]),result([...repeated,row(19,'【已隐藏】')]),
+    result([...repeated,row(19,fatal)],3,'\n\n(Full grep result stored at: found.txt)')]) {
+    assert.doesNotMatch(textOf(show(input)),/跳过技能/)
+  }
+  const text=textOf(show(result([...repeated,row(50,'WARN retry')])))
+  assert.match(text,/本次匹配.*跳过技能.*点名/)
+  assert.doesNotMatch(text,/文件末尾|全文已读/)
+})
+
+test('完整重复错误的使用提示放不下时先保留计数，短匹配保留原行', () => {
+  for (const message of ['拒绝访问。','ERROR x','Process exited with code 1']) {
+    let raw=false, counted=false, guided=false
+    for (let n=3;n<=24;n++) {
+      const input=result(Array.from({length:n},(_,i)=>row(i+1,message)))
+      const before=textOf(input.content),out=textOf(show(input))
+      if (out===before) { raw=true; continue }
+      assert.ok(out.length<before.length && Buffer.byteLength(out)<Buffer.byteLength(before))
+      assert.ok(out.includes('本页共 '+n+' 次，末次第 '+n+' 行'))
+      if(out.includes('跳过技能')) guided=true
+      else counted=true
+    }
+    assert.ok(counted&&guided)
+    if(message==='ERROR x') assert.ok(raw)
   }
 })
 

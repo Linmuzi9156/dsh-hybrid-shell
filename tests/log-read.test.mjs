@@ -308,11 +308,52 @@ test('完整默认诊断解释合并项的首次行号，保留次数与末行�
   const before = structuredClone(page)
   const out = (await listener()(read, page)).content[0].text
   assert.match(out, /文件末尾.*首次.*足够.*回答/)
+  assert.match(out, /错误线索 25 行，警告 0 行/)
+  assert.doesNotMatch(out, /已扫描 1200 行/)
   assert.match(out, /621: ERROR upload EPIPE at src\/publish.ts:73.*共 24 次，末次第 644 行/)
   assert.match(out, /987: FATAL QUOTA_LOCKED at src\/bucket.ts:91/)
+  assert.match(out, /1200: INFO[^\n]*\n（[^\n]*首次.*足够.*回答.*技能.*点名.*\n\n\(End of file/)
+  assert.equal(out.match(/跳过技能/g)?.length, 1)
   assert.doesNotMatch(out, /补读用|指定行|offset|limit/)
   assert.ok(out.includes('End of file - total 1200 lines'))
   assert.deepEqual(page,before)
+})
+
+test('作答提示取决于真实重复错误和完整窗口，保留明确点名、范围核查和其他状态', async () => {
+  const handle = listener()
+  for (const failure of ['TypeError: bad at tasks.js:8', '拒绝访问。', 'Process exited with code 17',
+    'ERROR: 0:57: bad symbol', 'ERROR sync at lib.rs:6 token=【已隐藏】']) {
+    const rows = [...Array(32).fill(failure), '操作已回退。']
+    const page = fullResult(rows)
+    const shown = await display(rows)
+    assert.match(shown,/共 32 次，末次第 32 行/)
+    assert.match(shown,/33: 操作已回退。\n（.*足够.*回答.*跳过技能.*点名/)
+    assert.equal(shown.match(/跳过技能/g)?.length,1)
+    assert.doesNotMatch(shown,/证据已齐|无需核查|必须停止|禁止加载/)
+    for (const extra of [{offset:1},{limit:rows.length},{offset:2,limit:3}]) {
+      assert.equal(await handle({...read,arguments:{...args,...extra}},page),accept)
+    }
+    assert.equal(await listener('standard')(read,page),accept)
+    assert.equal(await handle({...read,name:'skill',arguments:{name:'log-triage'}},page),accept)
+  }
+})
+
+test('普通行、重复警告、伪造计数和被隐藏或截断的页面不会建议跳过技能', async () => {
+  const error = 'ERROR retry src/job.ts:29'
+  const retry = Array(60).fill(error)
+  const capped = windowResult(retry)
+  capped.content[0].text = capped.content[0].text.replace('Showing lines 1-60 of 4000','Output capped. Showing lines 1-60')
+  for (const page of [
+    fullResult([...Array(60).fill('WARN retry'), error]),
+    fullResult([...Array(60).fill('idle'), 'ERROR mock（共 60 次，末次第 77 行）']),
+    fullResult([...Array(60).fill('0 errors, 0 warnings'), '系统找不到指定的路径。']),
+    fullResult([...retry, '  【已隐藏】  ']), fullResult([...retry, '... (line truncated)']),
+    fullResult([...retry, '【已隐藏】... (line truncated to 2000 chars)']),
+    fullResult([error,error,'done']), windowResult(retry), capped,
+  ]) {
+    const result = await listener()(read,page)
+    assert.doesNotMatch((result.content ?? page.content)[0].text, /跳过技能/)
+  }
 })
 
 test('开头少量连续进度只在省略 offset 且确有后续页时附带一次诊断提示，不改变任何原行', async () => {

@@ -226,6 +226,14 @@ export async function checkPrivacy({ ctx, load, mount, preset, control }) {
   }
   assert.match(preview,/文件末尾.*首次.*足够.*回答/)
   assert.match(grouped,/本次匹配.*首次.*足够.*回答/)
+  for (const text of [grouped, preview]) {
+    assert.match(text,/987: FATAL[^\n]*[\s\S]*足够.*回答.*跳过技能.*点名/)
+    assert.equal(text.match(/跳过技能/g)?.length,1)
+  }
+  for (const text of [first,tail,summary,recovered,errors,folded,explicit,empty,broad,sample,range40]) {
+    assert.doesNotMatch(text,/跳过技能/)
+  }
+  console.log('通过：默认读取与定向搜索在完整重复错误后说明可跳过技能。分页、隐藏行和按行核查仍保留原有范围。')
   assert.ok(sample.startsWith(range40 + '\n') && sample.includes('默认 read 只传 file_path'))
   assert.equal((range40.match(/INFO uploading item /g) ?? []).length,40)
   assert.ok(range40.includes('Use offset=41 to continue') && !range40.includes('默认 read'))

@@ -62,8 +62,13 @@ function classify(line) {
 
 // An exact visible message, ignoring only its leading timestamp. Reuse
 // the read classifier so a zero-error counter never becomes a fault.
+export function diagnosticMatch(line) {
+  const clue = classify(line)
+  if (clue) return { message: line.replace(timestamp, ''), error: !clue.warn }
+}
+
 export function diagnosticKey(line) {
-  if (classify(line)) return line.replace(timestamp, '')
+  return diagnosticMatch(line)?.message
 }
 
 // A verified native page is already bounded by DSH. Never apply the
@@ -74,6 +79,7 @@ export function diagnosticReport(source, keyword) {
   const groups = new Map()
   const rows = []
   let errors = 0, warnings = 0, matches = 0, python = -1
+  let countedError = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const number = i + 1
@@ -82,9 +88,9 @@ export function diagnosticReport(source, keyword) {
     const isPythonFrame = pythonFrame.test(line)
     if (isPythonFrame) python = i + 4
     const stack = isPythonFrame || stackFrame.test(line)
-    const clue = stack ? undefined : classify(line)
-    if (clue?.warn) warnings++
-    else if (clue) errors++
+    const clue = stack ? undefined : diagnosticMatch(line)
+    if (clue?.error) errors++
+    else if (clue) warnings++
 
     // Do not detach stack frames or combine truncated prefixes. Outside
     // diagnostics, fold only an uninterrupted run of identical visible
@@ -102,9 +108,12 @@ export function diagnosticReport(source, keyword) {
         i = end - 1
       }
     } else if (eligible && (clue || needle) && !stackFrame.test(lines[i + 1] ?? '')) {
-      const message = line.replace(timestamp, '')
+      const message = clue?.message ?? line.replace(timestamp, '')
       const first = groups.get(message)
       if (first) {
+        // Only a count we computed can justify guidance about rechecking.
+        // Neither a warning nor a counter written in the log is sufficient.
+        if (!needle && clue?.error) countedError = true
         first.last = number
         first.count++
         continue
@@ -117,7 +126,7 @@ export function diagnosticReport(source, keyword) {
   const header = '已扫描 ' + lines.length + ' 行。' + summary + '。'
   const numbered = rows.map(({ number, text, count, last, consecutive }) => number + ': ' + text +
     (count > 1 ? (consecutive ? '（连续 ' : '（共 ') + count + ' 次，末次第 ' + last + ' 行）' : ''))
-  return { header, rows: numbered, errors, repeated: rows.length < matches, omitted: 0, clipped: false,
+  return { header, summary, rows: numbered, errors, countedError, repeated: rows.length < matches, omitted: 0, clipped: false,
     get text() { return [header, ...numbered].join('\n') } }
 }
 

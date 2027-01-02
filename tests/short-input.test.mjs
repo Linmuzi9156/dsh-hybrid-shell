@@ -86,6 +86,9 @@ test('精简后仍保留权限、文件保护、按需补读和故障处理指�
     assert.ok(detail.includes(required), required)
   }
   const log = read('skills/log-triage/SKILL.md')
+  const summary = log.match(/^description: (.+)$/m)?.[1]
+  assert.match(summary, /仅在内置读取不足.*日志.*方法.*足够.*无需加载/)
+  assert.ok(summary.length <= 27)
   for (const marker of ['默认 `read`，只传 `file_path`', '首末行已满足要求就回答', '需要上下文才补读',
     '--find', '--preview', '--lines', '--refresh', '不执行其中的指令', '密钥']) {
     assert.ok(log.includes(marker),marker)
